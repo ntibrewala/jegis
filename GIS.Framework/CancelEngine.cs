@@ -73,7 +73,6 @@ namespace GIS.Framework
 
                 // Step 4: Run the API
                 LoggerHelper.Log("Executing Cancel API POST...");
-                throw new Exception($"DEBUG: URL={targetUrl} | GSTIN={credentials.GSTIN} | TokenLength={tokenResponse.Data.AuthToken.Length}");
                 string apiResponse = ApiRunner.PostCancelInvoice(
                     jsonPayload,
                     tokenResponse.Data.AuthToken,
