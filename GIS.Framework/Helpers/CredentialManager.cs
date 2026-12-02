@@ -48,6 +48,55 @@ namespace GIS.Framework.Helpers
             return creds;
         }
 
+        public static ApiCredentials GetDefaultCredentials(IDatabaseHelper dbHelper)
+        {
+            string query = @"
+                SELECT TOP 1
+                    A.""U_GSTIN"" AS ""GSTIN"",
+                    A.""U_AspID"" AS ""AspId"",
+                    A.""U_AspPwd"" AS ""AspPassword"",
+                    A.""U_UserName"" AS ""UserName"",
+                    A.""U_Password"" AS ""ApiPassword"",
+                    A.""U_CltID"" AS ""ClientId"",
+                    A.""U_CltSecrt"" AS ""ClientSecret"",
+                    T.""AuthToken"" AS ""AuthToken"",
+                    T.""TokenExpiry"" AS ""TokenExpiry""
+                FROM ""@GIS_EI_OGST"" A
+                LEFT JOIN ""TEC_AUTHTOKEN"" T
+                    ON T.""GSTIN"" = A.""U_GSTIN"" AND T.""TokenExpiry"" > CURRENT_TIMESTAMP
+                WHERE IFNULL(A.""U_GSTIN"", '') <> '' AND IFNULL(A.""U_UserName"", '') <> ''
+                ORDER BY CASE WHEN IFNULL(T.""AuthToken"", '') <> '' THEN 0 ELSE 1 END, A.""Code""";
+
+            DataTable result = dbHelper.ExecuteQuery(query);
+            if (result == null || result.Rows.Count == 0)
+            {
+                throw new Exception("No CharteredInfo GST credentials found in @GIS_EI_OGST.");
+            }
+
+            var row = result.Rows[0];
+            var creds = new ApiCredentials
+            {
+                GSTIN = row["GSTIN"]?.ToString()?.Trim(),
+                AspId = row["AspId"]?.ToString()?.Trim(),
+                AspPassword = row["AspPassword"]?.ToString()?.Trim(),
+                UserName = row["UserName"]?.ToString()?.Trim(),
+                ApiPassword = row["ApiPassword"]?.ToString()?.Trim(),
+                ClientId = row["ClientId"]?.ToString()?.Trim(),
+                ClientSecret = row["ClientSecret"]?.ToString()?.Trim()
+            };
+
+            if (row.Table.Columns.Contains("AuthToken") && row["AuthToken"] != DBNull.Value && !string.IsNullOrEmpty(row["AuthToken"].ToString()))
+            {
+                creds.ExistingAuthToken = row["AuthToken"].ToString().Trim();
+                if (row["TokenExpiry"] != DBNull.Value && DateTime.TryParse(row["TokenExpiry"].ToString(), out DateTime expiry))
+                {
+                    creds.ExistingTokenExpiry = expiry;
+                }
+            }
+
+            return creds;
+        }
+
         public static void ClearCachedToken(IDatabaseHelper dbHelper, string gstin)
         {
             if (string.IsNullOrEmpty(gstin)) return;

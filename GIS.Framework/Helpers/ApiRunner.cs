@@ -44,6 +44,36 @@ namespace GIS.Framework.Helpers
             }
         }
 
+        public static string GetRequest(string authToken, string gstin, string userName, string password, string aspId, string targetUrl)
+        {
+            LoggerHelper.Log($"Starting API call to CharteredInfo GET endpoint: {targetUrl}...");
+            var request = new HttpRequestMessage(HttpMethod.Get, targetUrl);
+
+            request.Headers.Add("aspid", aspId);
+            request.Headers.Add("password", password);
+            request.Headers.Add("ip-usr", "127.0.0.1");
+            request.Headers.Add("Gstin", gstin);
+            request.Headers.Add("user_name", userName);
+            request.Headers.Add("AuthToken", authToken);
+            request.Headers.Add("Accept", "application/json");
+
+            try
+            {
+                var response = _httpClient.SendAsync(request).GetAwaiter().GetResult();
+                string responseBody = response.Content.ReadAsStringAsync().GetAwaiter().GetResult();
+
+                LoggerHelper.Log($"GET API Response StatusCode: {(int)response.StatusCode}");
+                LoggerHelper.Log($"GET API Response Body: {responseBody}");
+
+                return responseBody;
+            }
+            catch (Exception ex)
+            {
+                LoggerHelper.Log($"Critical Error during GET API call: {ex.Message}");
+                throw;
+            }
+        }
+
         public static string PostCancelInvoice(string jsonPayload, string authToken, string gstin, string userName, string password, string aspId, string targetUrl)
         {
             LoggerHelper.Log("Entered ApiRunner.PostCancelInvoice");

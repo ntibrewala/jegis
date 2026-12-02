@@ -141,5 +141,86 @@ namespace GIS.Framework.Helpers
         {
             return GetCharteredAuthTokenAsync(dbHelper, objType, docEntry, forceRefresh).GetAwaiter().GetResult();
         }
+
+        public static async Task<TokenResponse> GetAuthTokenForCredentialsAsync(IDatabaseHelper dbHelper, Models.ApiCredentials credentials, bool forceRefresh = false)
+        {
+            LoggerHelper.Log($"Starting AuthToken fetch for GSTIN: {credentials?.GSTIN}, ForceRefresh: {forceRefresh}...");
+
+            if (credentials == null || string.IsNullOrEmpty(credentials.GSTIN))
+                throw new Exception("Valid company GST credentials are required.");
+
+            if (forceRefresh)
+            {
+                CredentialManager.ClearCachedToken(dbHelper, credentials.GSTIN);
+                credentials.ExistingAuthToken = null;
+                credentials.ExistingTokenExpiry = null;
+            }
+
+            if (!forceRefresh && !string.IsNullOrEmpty(credentials.ExistingAuthToken))
+            {
+                LoggerHelper.Log($"Using cached AuthToken for GSTIN {credentials.GSTIN}.");
+                return new TokenResponse
+                {
+                    Status = 1,
+                    Data = new TokenData
+                    {
+                        AuthToken = credentials.ExistingAuthToken,
+                        TokenExpiry = credentials.ExistingTokenExpiry?.ToString("yyyy-MM-dd HH:mm:ss")
+                    }
+                };
+            }
+
+            string authUrl = "";
+            var dtUrl = dbHelper.ExecuteQuery("SELECT MAX(\"U_Url\") FROM \"@GIS_EI_OAPI\" WHERE \"U_Action\" = 'GenerateKey'");
+            if (dtUrl != null && dtUrl.Rows.Count > 0 && dtUrl.Rows[0][0] != DBNull.Value)
+                authUrl = dtUrl.Rows[0][0].ToString().Trim();
+
+            if (string.IsNullOrEmpty(authUrl))
+                authUrl = "https://einvapi.charteredinfo.com/eivital/dec/v1.04/auth";
+
+            var headers = new Dictionary<string, string>
+            {
+                { "aspid", credentials.AspId },
+                { "password", credentials.AspPassword },
+                { "Gstin", credentials.GSTIN },
+                { "user_name", credentials.UserName },
+                { "UserName", credentials.UserName },
+                { "eInvPwd", credentials.ApiPassword },
+                { "EwbPwd", credentials.ApiPassword },
+                { "ip-usr", "127.0.0.1" }
+            };
+
+            if (forceRefresh)
+                headers["ForceRefreshAccessToken"] = "true";
+
+            var tokenResponse = await HttpHelper.GetAsync<TokenResponse>(authUrl, headers);
+            bool isSuccess = tokenResponse != null && (tokenResponse.Status == 1 || tokenResponse.status == "1");
+            string newToken = tokenResponse?.Data?.AuthToken ?? tokenResponse?.authtoken;
+            string apiExpiry = tokenResponse?.Data?.TokenExpiry ?? tokenResponse?.TokenExpiry;
+
+            if (isSuccess && !string.IsNullOrEmpty(newToken))
+            {
+                try
+                {
+                    CredentialManager.SaveTokenToCache(dbHelper, credentials.GSTIN, credentials.ClientId ?? "", credentials.UserName, newToken, apiExpiry);
+                }
+                catch (Exception ex)
+                {
+                    LoggerHelper.Log($"Warning: Failed to cache AuthToken to TEC_AUTHTOKEN: {ex.Message}");
+                }
+
+                if (tokenResponse.Data == null)
+                    tokenResponse.Data = new TokenData { AuthToken = newToken, TokenExpiry = apiExpiry };
+
+                return tokenResponse;
+            }
+
+            throw new Exception($"Auth API Error: {tokenResponse?.error?.message ?? tokenResponse?.ErrorDetails ?? "Unknown Error or Missing Token"}");
+        }
+
+        public static TokenResponse GetAuthTokenForCredentialsSync(IDatabaseHelper dbHelper, Models.ApiCredentials credentials, bool forceRefresh = false)
+        {
+            return GetAuthTokenForCredentialsAsync(dbHelper, credentials, forceRefresh).GetAwaiter().GetResult();
+        }
     }
 }

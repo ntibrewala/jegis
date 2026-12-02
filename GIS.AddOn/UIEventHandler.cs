@@ -33,6 +33,7 @@ namespace GIS.AddOn
             oFilter.AddEx("179");
             oFilter.AddEx("940");
             oFilter.AddEx("143");
+            oFilter.AddEx("134");
 
             // 2. Filter for COMBO_SELECT
             oFilter = oFilters.Add(SAPbouiCOM.BoEventTypes.et_COMBO_SELECT);
@@ -41,11 +42,12 @@ namespace GIS.AddOn
             oFilter.AddEx("940");
             oFilter.AddEx("143");
 
-            // 3. Filter for ITEM_PRESSED (Custom Forms)
+            // 3. Filter for ITEM_PRESSED (Custom Forms & BP Master)
             oFilter = oFilters.Add(SAPbouiCOM.BoEventTypes.et_ITEM_PRESSED);
             oFilter.AddEx("GIS_OUPV");
             oFilter.AddEx("GIS_OEXT");
             oFilter.AddEx("GIS_OUPT");
+            oFilter.AddEx("134");
             
             // 4. Filter for FORM_UNLOAD (Custom Forms)
             oFilter = oFilters.Add(SAPbouiCOM.BoEventTypes.et_FORM_UNLOAD);
@@ -86,6 +88,23 @@ namespace GIS.AddOn
                         UpdateTransporterForm.ItemEvent(ref app, ref comp, frm, ref pVal, ref BubbleEvent);
 
                     return;
+                }
+
+                // BP MASTER DATA (134): Draw "Verify GST" button & handle click
+                if (pVal.FormTypeEx == "134" && !pVal.BeforeAction)
+                {
+                    if (pVal.EventType == SAPbouiCOM.BoEventTypes.et_FORM_LOAD)
+                    {
+                        var oForm = _connectionManager.SboApplication.Forms.Item(FormUID);
+                        UIHelper.DrawBpGstVerifyButton(oForm);
+                        return;
+                    }
+                    if (pVal.EventType == SAPbouiCOM.BoEventTypes.et_ITEM_PRESSED && pVal.ItemUID == "btnVerGst")
+                    {
+                        var oForm = _connectionManager.SboApplication.Forms.Item(FormUID);
+                        BpGstVerifyHandler.HandleVerifyClick(_connectionManager.SboApplication, _connectionManager.Company, oForm);
+                        return;
+                    }
                 }
 
                 // DRAW UI ON FORM LOAD FOR INVOICE (133), CREDIT MEMO (179), and INVENTORY TRANSFER (940)
