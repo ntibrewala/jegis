@@ -52,32 +52,7 @@ namespace GIS.AddOn
 
         private static string ExtractGstinFromBpForm(SAPbouiCOM.Form oForm)
         {
-            // Method 1: Standalone EditText bound to CRD1.GSTRegnNo
-            try
-            {
-                for (int i = 0; i < oForm.Items.Count; i++)
-                {
-                    Item itm = oForm.Items.Item(i);
-                    if (itm.Type == BoFormItemTypes.it_EDIT)
-                    {
-                        try
-                        {
-                            EditText et = (EditText)itm.Specific;
-                            if (et.DataBind != null && et.DataBind.DataBound &&
-                                string.Equals(et.DataBind.TableName, "CRD1", StringComparison.OrdinalIgnoreCase) &&
-                                string.Equals(et.DataBind.Alias, "GSTRegnNo", StringComparison.OrdinalIgnoreCase))
-                            {
-                                string val = (et.Value ?? "").Trim();
-                                if (!string.IsNullOrEmpty(val)) return val;
-                            }
-                        }
-                        catch { }
-                    }
-                }
-            }
-            catch { }
-
-            // Method 2: Addresses Matrix 178
+            // Method 1: Addresses Matrix 178 (fast direct access, ~12 rows)
             try
             {
                 Matrix oMtx178 = (Matrix)oForm.Items.Item("178").Specific;
