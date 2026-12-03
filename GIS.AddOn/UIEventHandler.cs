@@ -70,6 +70,10 @@ namespace GIS.AddOn
             oFilter.AddEx("GIS_OEXT");
             oFilter.AddEx("GIS_OUPT");
 
+            // 4b. Filter for FORM_RESIZE (Keep Verify GST button cleanly below Matrix 178 when BP Master resizes)
+            oFilter = oFilters.Add(SAPbouiCOM.BoEventTypes.et_FORM_RESIZE);
+            oFilter.AddEx("134");
+
             // 5. Filter for MENU_CLICK (Print / Preview / PDF / Email Blocker on A/R Invoice)
             oFilters.Add(SAPbouiCOM.BoEventTypes.et_MENU_CLICK);
 
@@ -128,6 +132,12 @@ namespace GIS.AddOn
                     {
                         var oForm = _connectionManager.SboApplication.Forms.Item(FormUID);
                         UIHelper.DrawBpGstVerifyButton(oForm);
+                        return;
+                    }
+                    if (pVal.EventType == SAPbouiCOM.BoEventTypes.et_FORM_RESIZE)
+                    {
+                        var oForm = _connectionManager.SboApplication.Forms.Item(FormUID);
+                        UIHelper.RepositionBpGstVerifyButton(oForm);
                         return;
                     }
                     if (pVal.EventType == SAPbouiCOM.BoEventTypes.et_ITEM_PRESSED && pVal.ItemUID == "btnVerGst")

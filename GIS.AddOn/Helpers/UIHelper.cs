@@ -140,62 +140,20 @@ namespace GIS.AddOn.Helpers
             {
                 oForm.Freeze(true);
 
-                // Avoid duplicate creation
+                Item oBtnItem = null;
                 try
                 {
-                    if (oForm.Items.Item("btnVerGst") != null)
-                    {
-                        oForm.Freeze(false);
-                        return;
-                    }
+                    oBtnItem = oForm.Items.Item("btnVerGst");
                 }
-                catch { }
-
-                Item oBtnItem = oForm.Items.Add("btnVerGst", BoFormItemTypes.it_BUTTON);
-                Button oBtn = (Button)oBtnItem.Specific;
-                oBtn.Caption = "Verify GST";
-
-                bool positioned = false;
-
-                // Direct anchor to Addresses Matrix "178" on Pane 7 (single COM call -> instant form load)
-                try
+                catch
                 {
-                    Item mtxItem = oForm.Items.Item("178");
-                    oBtnItem.FromPane = mtxItem.FromPane > 0 ? mtxItem.FromPane : 7;
-                    oBtnItem.ToPane = mtxItem.ToPane > 0 ? mtxItem.ToPane : 7;
-                    oBtnItem.Width = 80;
-                    oBtnItem.Height = 19;
-
-                    if (mtxItem.Left + mtxItem.Width + 90 <= oForm.ClientWidth)
-                    {
-                        oBtnItem.Left = mtxItem.Left + mtxItem.Width + 6;
-                        oBtnItem.Top = mtxItem.Top + Math.Max(0, mtxItem.Height - 40);
-                    }
-                    else
-                    {
-                        oBtnItem.Left = mtxItem.Left + Math.Max(0, mtxItem.Width - 82);
-                        oBtnItem.Top = mtxItem.Top + mtxItem.Height + 3;
-                    }
-                    oBtnItem.LinkTo = "178";
-                    positioned = true;
-                }
-                catch { }
-
-                // Fallback next to Cancel button (Item 2)
-                if (!positioned)
-                {
-                    Item cancelItem = oForm.Items.Item("2");
-                    oBtnItem.Left = cancelItem.Left + cancelItem.Width + 8;
-                    oBtnItem.Top = cancelItem.Top;
-                    oBtnItem.Width = 80;
-                    oBtnItem.Height = cancelItem.Height;
-                    oBtnItem.FromPane = 0;
-                    oBtnItem.ToPane = 0;
-                    oBtnItem.LinkTo = "2";
+                    oBtnItem = oForm.Items.Add("btnVerGst", BoFormItemTypes.it_BUTTON);
+                    Button oBtn = (Button)oBtnItem.Specific;
+                    oBtn.Caption = "Verify GST";
+                    oBtnItem.SetAutoManagedAttribute(BoAutoManagedAttr.ama_Editable, -1, BoModeVisualBehavior.mvb_True);
                 }
 
-                // Keep Verify GST clickable in Add, Update, OK, and Find modes
-                oBtnItem.SetAutoManagedAttribute(BoAutoManagedAttr.ama_Editable, -1, BoModeVisualBehavior.mvb_True);
+                PositionBpGstVerifyButton(oForm, oBtnItem);
                 oForm.Freeze(false);
             }
             catch (Exception ex)
@@ -203,6 +161,45 @@ namespace GIS.AddOn.Helpers
                 try { if (oForm != null) oForm.Freeze(false); } catch { }
                 LoggerHelper.Log($"Error drawing BP Verify GST button: {ex.Message}");
             }
+        }
+
+        public static void RepositionBpGstVerifyButton(Form oForm)
+        {
+            try
+            {
+                Item oBtnItem = oForm.Items.Item("btnVerGst");
+                PositionBpGstVerifyButton(oForm, oBtnItem);
+            }
+            catch { }
+        }
+
+        private static void PositionBpGstVerifyButton(Form oForm, Item oBtnItem)
+        {
+            // Place cleanly BELOW Addresses Matrix "178" (right-aligned, on the same row as the ">>" button)
+            // so it never overlaps the Address fields when the window is maximized or resized.
+            try
+            {
+                Item mtxItem = oForm.Items.Item("178");
+                oBtnItem.FromPane = mtxItem.FromPane > 0 ? mtxItem.FromPane : 7;
+                oBtnItem.ToPane = mtxItem.ToPane > 0 ? mtxItem.ToPane : 7;
+                oBtnItem.Width = 85;
+                oBtnItem.Height = 19;
+                oBtnItem.Left = mtxItem.Left + Math.Max(0, mtxItem.Width - 85);
+                oBtnItem.Top = mtxItem.Top + mtxItem.Height + 18;
+                oBtnItem.LinkTo = "178";
+                return;
+            }
+            catch { }
+
+            // Fallback next to Cancel button (Item 2)
+            Item cancelItem = oForm.Items.Item("2");
+            oBtnItem.Left = cancelItem.Left + cancelItem.Width + 8;
+            oBtnItem.Top = cancelItem.Top;
+            oBtnItem.Width = 85;
+            oBtnItem.Height = cancelItem.Height;
+            oBtnItem.FromPane = 0;
+            oBtnItem.ToPane = 0;
+            oBtnItem.LinkTo = "2";
         }
     }
 }
