@@ -107,7 +107,7 @@ namespace GIS.AddOn
                         ORDER BY T0.""DocEntry"" DESC";
                 }
 
-                DataTable dt = dbHelper.ExecuteQuery(sql);
+                System.Data.DataTable dt = dbHelper.ExecuteQuery(sql);
                 if (dt != null && dt.Rows.Count > 0)
                 {
                     DataRow row = dt.Rows[0];
@@ -186,7 +186,7 @@ namespace GIS.AddOn
                     LEFT JOIN ""INV12"" T12 ON T0.""DocEntry"" = T12.""DocEntry""
                     WHERE T0.""DocEntry"" = {docEntryInt}";
 
-                DataTable dt = dbHelper.ExecuteQuery(sql);
+                System.Data.DataTable dt = dbHelper.ExecuteQuery(sql);
                 if (dt == null || dt.Rows.Count == 0)
                 {
                     return;
