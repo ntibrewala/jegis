@@ -8,6 +8,9 @@ namespace GIS.AddOn
 {
     internal static class InvoicePrintBlocker
     {
+        // Cutoff date: enforce on invoices dated on or after 1 Dec 2026
+        private const string CUTOFF_DATE = "2026-12-01";
+
         // SAP Business One Menu UIDs for Print, Print Preview, Print Sequence, Export PDF/Word, and Send Email
         private static readonly HashSet<string> BlockedMenuUids = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
         {
@@ -19,6 +22,117 @@ namespace GIS.AddOn
             "6659"  // Send E-Mail
         };
 
+        /// <summary>
+        /// LAYER 1 (Add-On UI Guard): Before adding a new A/R Invoice (Form 133, Add mode),
+        /// check company-wide across ALL series and branches for any active invoice (>= 2026-12-01)
+        /// missing active E-Invoice (U_IRN) and/or E-Way Bill (U_ewayBNo). No bypass.
+        /// </summary>
+        public static void HandleBeforeAddInvoice(
+            SAPbouiCOM.Application oApplication,
+            SAPbobsCOM.Company oCompany,
+            SAPbouiCOM.Form oForm,
+            ref bool BubbleEvent,
+            bool requireEInvoice)
+        {
+            try
+            {
+                if (oForm == null || oForm.TypeEx != "133" || oForm.Mode != BoFormMode.fm_ADD_MODE)
+                {
+                    return;
+                }
+
+                // Never block A/R Invoice - Cancellation documents
+                try
+                {
+                    if (!string.IsNullOrEmpty(oForm.Title) &&
+                        oForm.Title.IndexOf("Cancel", StringComparison.OrdinalIgnoreCase) >= 0)
+                    {
+                        return;
+                    }
+                    string canceledFlag = oForm.DataSources.DBDataSources.Item("OINV").GetValue("CANCELED", 0).Trim();
+                    if (!string.IsNullOrEmpty(canceledFlag) &&
+                        !string.Equals(canceledFlag, "N", StringComparison.OrdinalIgnoreCase))
+                    {
+                        return;
+                    }
+                }
+                catch { }
+
+                var dbHelper = new DatabaseHelper(oCompany);
+                string sql;
+                if (requireEInvoice)
+                {
+                    sql = $@"
+                        SELECT TOP 1
+                            IFNULL(N.""SeriesName"", '') || '/' || CAST(T0.""DocNum"" AS VARCHAR(20)) AS ""InvNo"",
+                            TO_VARCHAR(T0.""DocDate"", 'DD-MM-YYYY') AS ""DocDate"",
+                            CASE
+                                WHEN ((IFNULL(TRIM(T12.""BpGSTN""), '') <> '' OR IFNULL(TRIM(T12.""CountryS""), 'IN') <> 'IN')
+                                      AND (IFNULL(TRIM(T0.""U_IRN""), '') = '' OR UPPER(T0.""U_IRN"") LIKE '%CANCEL%'))
+                                 AND (T0.""DocType"" = 'I'
+                                      AND (IFNULL(TRIM(T0.""U_ewayBNo""), '') = '' OR UPPER(T0.""U_ewayBNo"") LIKE '%CANCEL%'))
+                                    THEN 'E-Invoice (U_IRN) and E-Way Bill (U_ewayBNo)'
+                                WHEN ((IFNULL(TRIM(T12.""BpGSTN""), '') <> '' OR IFNULL(TRIM(T12.""CountryS""), 'IN') <> 'IN')
+                                      AND (IFNULL(TRIM(T0.""U_IRN""), '') = '' OR UPPER(T0.""U_IRN"") LIKE '%CANCEL%'))
+                                    THEN 'E-Invoice (U_IRN)'
+                                ELSE 'E-Way Bill (U_ewayBNo)'
+                            END AS ""MissingReason""
+                        FROM ""OINV"" T0
+                        LEFT JOIN ""NNM1"" N ON T0.""Series"" = N.""Series""
+                        LEFT JOIN ""INV12"" T12 ON T0.""DocEntry"" = T12.""DocEntry""
+                        WHERE T0.""CANCELED"" = 'N'
+                          AND T0.""DocDate"" >= TO_DATE('{CUTOFF_DATE}', 'YYYY-MM-DD')
+                          AND (
+                                ((IFNULL(TRIM(T12.""BpGSTN""), '') <> '' OR IFNULL(TRIM(T12.""CountryS""), 'IN') <> 'IN')
+                                 AND (IFNULL(TRIM(T0.""U_IRN""), '') = '' OR UPPER(T0.""U_IRN"") LIKE '%CANCEL%'))
+                                OR
+                                (T0.""DocType"" = 'I'
+                                 AND (IFNULL(TRIM(T0.""U_ewayBNo""), '') = '' OR UPPER(T0.""U_ewayBNo"") LIKE '%CANCEL%'))
+                              )
+                        ORDER BY T0.""DocEntry"" DESC";
+                }
+                else
+                {
+                    sql = $@"
+                        SELECT TOP 1
+                            IFNULL(N.""SeriesName"", '') || '/' || CAST(T0.""DocNum"" AS VARCHAR(20)) AS ""InvNo"",
+                            TO_VARCHAR(T0.""DocDate"", 'DD-MM-YYYY') AS ""DocDate"",
+                            'E-Way Bill (U_ewayBNo)' AS ""MissingReason""
+                        FROM ""OINV"" T0
+                        LEFT JOIN ""NNM1"" N ON T0.""Series"" = N.""Series""
+                        WHERE T0.""CANCELED"" = 'N'
+                          AND T0.""DocType"" = 'I'
+                          AND T0.""DocDate"" >= TO_DATE('{CUTOFF_DATE}', 'YYYY-MM-DD')
+                          AND (IFNULL(TRIM(T0.""U_ewayBNo""), '') = '' OR UPPER(T0.""U_ewayBNo"") LIKE '%CANCEL%')
+                        ORDER BY T0.""DocEntry"" DESC";
+                }
+
+                DataTable dt = dbHelper.ExecuteQuery(sql);
+                if (dt != null && dt.Rows.Count > 0)
+                {
+                    DataRow row = dt.Rows[0];
+                    string invNo = row["InvNo"]?.ToString()?.Trim() ?? "";
+                    string docDt = row["DocDate"]?.ToString()?.Trim() ?? "";
+                    string reason = row["MissingReason"]?.ToString()?.Trim() ?? "E-Way Bill / E-Invoice";
+
+                    BubbleEvent = false;
+                    string msg = $"Cannot create new A/R Invoice: Invoice {invNo} (Date: {docDt}) is missing active {reason}. Please generate it or cancel that invoice first.";
+                    LoggerHelper.Log($"[InvoiceBlocker] Blocked adding new A/R Invoice due to pending {invNo} ({docDt}): {reason}");
+
+                    oApplication.StatusBar.SetText(msg, BoMessageTime.bmt_Long, BoStatusBarMessageType.smt_Error);
+                    oApplication.MessageBox(msg, 1, "OK", "", "");
+                }
+            }
+            catch (Exception ex)
+            {
+                LoggerHelper.LogError("InvoicePrintBlocker.HandleBeforeAddInvoice", ex);
+            }
+        }
+
+        /// <summary>
+        /// LAYER 2 (Print / Preview / PDF / Word / Email Blocker):
+        /// Blocks printing/exporting any active A/R Invoice (>= 2026-12-01) missing E-Invoice and/or E-Way Bill.
+        /// </summary>
         public static void HandleMenuEvent(
             SAPbouiCOM.Application oApplication,
             SAPbobsCOM.Company oCompany,
@@ -62,6 +176,7 @@ namespace GIS.AddOn
                         IFNULL(N.""SeriesName"", '') || '/' || CAST(T0.""DocNum"" AS VARCHAR(20)) AS ""InvNo"",
                         IFNULL(T0.""DocType"", 'I') AS ""DocType"",
                         IFNULL(T0.""CANCELED"", 'N') AS ""CANCELED"",
+                        CASE WHEN T0.""DocDate"" >= TO_DATE('{CUTOFF_DATE}', 'YYYY-MM-DD') THEN 'Y' ELSE 'N' END AS ""AfterCutoff"",
                         IFNULL(TRIM(T0.""U_IRN""), '') AS ""U_IRN"",
                         IFNULL(TRIM(T0.""U_ewayBNo""), '') AS ""U_ewayBNo"",
                         IFNULL(TRIM(T12.""BpGSTN""), '') AS ""BpGSTN"",
@@ -81,13 +196,15 @@ namespace GIS.AddOn
                 string invNo = row["InvNo"]?.ToString()?.Trim() ?? docEntry;
                 string docType = row["DocType"]?.ToString()?.Trim() ?? "I";
                 string canceled = row["CANCELED"]?.ToString()?.Trim() ?? "N";
+                string afterCutoff = row["AfterCutoff"]?.ToString()?.Trim() ?? "Y";
                 string irn = row["U_IRN"]?.ToString()?.Trim() ?? "";
                 string ewbNo = row["U_ewayBNo"]?.ToString()?.Trim() ?? "";
                 string bpGstin = row["BpGSTN"]?.ToString()?.Trim() ?? "";
                 string countryS = row["CountryS"]?.ToString()?.Trim() ?? "IN";
 
-                // Always allow printing cancelled / cancellation documents
-                if (!string.Equals(canceled, "N", StringComparison.OrdinalIgnoreCase))
+                // Always allow printing cancelled docs or historical invoices before 2026-12-01
+                if (!string.Equals(canceled, "N", StringComparison.OrdinalIgnoreCase) ||
+                    !string.Equals(afterCutoff, "Y", StringComparison.OrdinalIgnoreCase))
                 {
                     return;
                 }

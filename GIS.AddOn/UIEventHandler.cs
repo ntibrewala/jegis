@@ -56,12 +56,13 @@ namespace GIS.AddOn
             oFilter.AddEx("940");
             oFilter.AddEx("143");
 
-            // 3. Filter for ITEM_PRESSED (Custom Forms & BP Master)
+            // 3. Filter for ITEM_PRESSED (Custom Forms, BP Master & A/R Invoice Add Guard)
             oFilter = oFilters.Add(SAPbouiCOM.BoEventTypes.et_ITEM_PRESSED);
             oFilter.AddEx("GIS_OUPV");
             oFilter.AddEx("GIS_OEXT");
             oFilter.AddEx("GIS_OUPT");
             oFilter.AddEx("134");
+            oFilter.AddEx("133");
             
             // 4. Filter for FORM_UNLOAD (Custom Forms)
             oFilter = oFilters.Add(SAPbouiCOM.BoEventTypes.et_FORM_UNLOAD);
@@ -105,6 +106,19 @@ namespace GIS.AddOn
                         UpdateTransporterForm.ItemEvent(ref app, ref comp, frm, ref pVal, ref BubbleEvent);
 
                     return;
+                }
+
+                // A/R INVOICE (133): Layer 1 Add-On Guard - block adding new invoice if any active invoice (>= 2026-12-01) is missing EWB/IRN
+                if (pVal.FormTypeEx == "133" && pVal.EventType == SAPbouiCOM.BoEventTypes.et_ITEM_PRESSED && pVal.BeforeAction && pVal.ItemUID == "1")
+                {
+                    var oForm = _connectionManager.SboApplication.Forms.Item(FormUID);
+                    InvoicePrintBlocker.HandleBeforeAddInvoice(
+                        _connectionManager.SboApplication,
+                        _connectionManager.Company,
+                        oForm,
+                        ref BubbleEvent,
+                        REQUIRE_EINVOICE_FOR_PRINT);
+                    if (!BubbleEvent) return;
                 }
 
                 // BP MASTER DATA (134): Draw "Verify GST" button & handle click
