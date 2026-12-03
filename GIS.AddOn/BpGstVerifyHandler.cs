@@ -172,7 +172,14 @@ namespace GIS.AddOn
                 dlg.Height = 645;
                 dlg.FormBorderStyle = FormBorderStyle.FixedDialog;
                 dlg.StartPosition = FormStartPosition.CenterScreen;
-                dlg.TopMost = true;
+                dlg.ShowInTaskbar = true;
+                dlg.Shown += (s, e) =>
+                {
+                    dlg.TopMost = true;
+                    dlg.Activate();
+                    dlg.BringToFront();
+                    dlg.TopMost = false;
+                };
                 dlg.MaximizeBox = false;
                 dlg.MinimizeBox = false;
                 dlg.BackColor = Color.White;
