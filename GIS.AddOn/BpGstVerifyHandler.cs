@@ -3,6 +3,7 @@ using System.Drawing;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
+using System.Threading.Tasks;
 using System.Windows.Forms;
 using GIS.Framework;
 using GIS.Framework.Helpers;
@@ -20,43 +21,27 @@ namespace GIS.AddOn
         {
             try
             {
-                // 1. Read the GSTIN currently entered on the BP Master form
+                // 1. Read GSTIN and DB credentials/URLs on SAP main thread (fast, <20ms, zero cross-thread COM issues)
                 string detectedGstin = ExtractGstinFromBpForm(oForm);
-
-                // 2. Open "Verify GST" confirmation/input dialog
-                string gstinToVerify = ShowVerifyPromptDialog(detectedGstin);
-                if (string.IsNullOrWhiteSpace(gstinToVerify))
-                {
-                    return; // User cancelled
-                }
-
-                gstinToVerify = gstinToVerify.Trim().ToUpperInvariant();
-
-                // 3. Call CharteredInfo API via GIS.Framework
-                oApplication.StatusBar.SetText(
-                    $"Verifying GSTIN {gstinToVerify} with CharteredInfo GST Portal, please wait...",
-                    BoMessageTime.bmt_Long,
-                    BoStatusBarMessageType.smt_Warning);
-
                 var dbHelper = new DatabaseHelper(oCompany);
-                GstinDetailsResult result = GstinVerifyEngine.VerifyGstin(dbHelper, gstinToVerify);
+                GstinVerifyContext ctx = GstinVerifyEngine.PrepareContextOnMainThread(dbHelper, detectedGstin);
 
-                if (result == null || !result.Success)
+                // 2. Launch non-blocking STA dialog (NEVER call t.Join() on SAP's UI Event thread!)
+                Thread uiThread = new Thread(() =>
                 {
-                    string err = result?.ErrorMessage ?? "Unknown error while verifying GSTIN.";
-                    oApplication.StatusBar.SetText($"GST Verify Failed: {err}", BoMessageTime.bmt_Long, BoStatusBarMessageType.smt_Error);
-                    oApplication.MessageBox($"GSTIN Verification Failed:\n\n{err}", 1, "OK", "", "");
-                    return;
-                }
-
-                bool isActive = string.Equals(result.Status, "ACT", StringComparison.OrdinalIgnoreCase);
-                oApplication.StatusBar.SetText(
-                    $"GSTIN {result.Gstin} verified via CharteredInfo — Status: {result.StatusDesc}",
-                    BoMessageTime.bmt_Short,
-                    isActive ? BoStatusBarMessageType.smt_Success : BoStatusBarMessageType.smt_Warning);
-
-                // 4. Display full fetched GST details dialog
-                ShowGstinDetailsDialog(result);
+                    try
+                    {
+                        ShowUnifiedVerifyDialog(ctx, detectedGstin);
+                    }
+                    catch (Exception ex)
+                    {
+                        LoggerHelper.LogError("BpGstVerifyHandler.ShowUnifiedVerifyDialog", ex);
+                        MessageBox.Show("Verify GST Error: " + ex.Message, "Verify GST", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                    }
+                });
+                uiThread.IsBackground = true;
+                uiThread.SetApartmentState(ApartmentState.STA);
+                uiThread.Start();
             }
             catch (Exception ex)
             {
@@ -92,12 +77,11 @@ namespace GIS.AddOn
             }
             catch { }
 
-            // Method 2: Addresses Matrix 178 (vertical label/value grid OR GSTRegnNo column)
+            // Method 2: Addresses Matrix 178
             try
             {
                 Matrix oMtx178 = (Matrix)oForm.Items.Item("178").Specific;
 
-                // 2a. Check if any column is directly bound to GSTRegnNo
                 for (int c = 0; c < oMtx178.Columns.Count; c++)
                 {
                     try
@@ -122,7 +106,6 @@ namespace GIS.AddOn
                     catch { }
                 }
 
-                // 2b. Vertical property-grid scan (Col 0 = field label like "GSTIN", Col 1 = value)
                 if (oMtx178.Columns.Count >= 2)
                 {
                     for (int r = 1; r <= oMtx178.VisualRowCount; r++)
@@ -143,7 +126,6 @@ namespace GIS.AddOn
                         catch { }
                     }
 
-                    // 2c. Pattern fallback inside Matrix 178 values
                     for (int r = 1; r <= oMtx178.VisualRowCount; r++)
                     {
                         try
@@ -157,7 +139,7 @@ namespace GIS.AddOn
             }
             catch { }
 
-            // Method 3: CRD1 DBDataSource (active offset first, then scan rows)
+            // Method 3: CRD1 DBDataSource
             try
             {
                 DBDataSource crd1 = oForm.DataSources.DBDataSources.Item("CRD1");
@@ -181,287 +163,272 @@ namespace GIS.AddOn
             return "";
         }
 
-        private static string ShowVerifyPromptDialog(string initialGstin)
+        private static void ShowUnifiedVerifyDialog(GstinVerifyContext ctx, string initialGstin)
         {
-            string result = null;
-            Thread t = new Thread(() =>
+            using (System.Windows.Forms.Form dlg = new System.Windows.Forms.Form())
             {
-                using (System.Windows.Forms.Form prompt = new System.Windows.Forms.Form())
+                dlg.Text = "Verify GST — CharteredInfo GST Portal";
+                dlg.Width = 640;
+                dlg.Height = 645;
+                dlg.FormBorderStyle = FormBorderStyle.FixedDialog;
+                dlg.StartPosition = FormStartPosition.CenterScreen;
+                dlg.TopMost = true;
+                dlg.MaximizeBox = false;
+                dlg.MinimizeBox = false;
+                dlg.BackColor = Color.White;
+
+                // Top input bar
+                Label lblInput = new Label
                 {
-                    prompt.Text = "Verify GST";
-                    prompt.Width = 440;
-                    prompt.Height = 200;
-                    prompt.FormBorderStyle = FormBorderStyle.FixedDialog;
-                    prompt.StartPosition = FormStartPosition.CenterScreen;
-                    prompt.TopMost = true;
-                    prompt.MaximizeBox = false;
-                    prompt.MinimizeBox = false;
-                    prompt.BackColor = Color.White;
+                    Left = 18,
+                    Top = 16,
+                    Width = 60,
+                    Height = 22,
+                    Text = "GSTIN:",
+                    Font = new Font("Segoe UI", 9.5f, FontStyle.Bold)
+                };
 
-                    Label lblTitle = new Label
-                    {
-                        Left = 20,
-                        Top = 18,
-                        Width = 390,
-                        Height = 36,
-                        Text = "Verify GSTIN with CharteredInfo GST Portal.\nConfirm or enter the 15-character GSTIN below:",
-                        Font = new Font("Segoe UI", 9.5f, FontStyle.Regular)
-                    };
-
-                    TextBox txtGstin = new TextBox
-                    {
-                        Left = 20,
-                        Top = 64,
-                        Width = 385,
-                        Font = new Font("Consolas", 12f, FontStyle.Bold),
-                        MaxLength = 15,
-                        CharacterCasing = CharacterCasing.Upper,
-                        Text = (initialGstin ?? "").Trim().ToUpperInvariant()
-                    };
-
-                    System.Windows.Forms.Button btnVerify = new System.Windows.Forms.Button
-                    {
-                        Text = "Verify GST",
-                        Left = 215,
-                        Top = 112,
-                        Width = 95,
-                        Height = 30,
-                        DialogResult = DialogResult.OK,
-                        BackColor = Color.FromArgb(0, 102, 204),
-                        ForeColor = Color.White,
-                        FlatStyle = FlatStyle.Flat,
-                        Font = new Font("Segoe UI", 9f, FontStyle.Bold)
-                    };
-
-                    System.Windows.Forms.Button btnCancel = new System.Windows.Forms.Button
-                    {
-                        Text = "Cancel",
-                        Left = 320,
-                        Top = 112,
-                        Width = 85,
-                        Height = 30,
-                        DialogResult = DialogResult.Cancel,
-                        Font = new Font("Segoe UI", 9f)
-                    };
-
-                    prompt.Controls.Add(lblTitle);
-                    prompt.Controls.Add(txtGstin);
-                    prompt.Controls.Add(btnVerify);
-                    prompt.Controls.Add(btnCancel);
-                    prompt.AcceptButton = btnVerify;
-                    prompt.CancelButton = btnCancel;
-
-                    if (prompt.ShowDialog() == DialogResult.OK)
-                    {
-                        result = txtGstin.Text?.Trim();
-                    }
-                }
-            });
-            t.SetApartmentState(ApartmentState.STA);
-            t.Start();
-            t.Join();
-            return result;
-        }
-
-        private static void ShowGstinDetailsDialog(GstinDetailsResult info)
-        {
-            Thread t = new Thread(() =>
-            {
-                using (System.Windows.Forms.Form dlg = new System.Windows.Forms.Form())
+                TextBox txtGstin = new TextBox
                 {
-                    bool isActive = string.Equals(info.Status, "ACT", StringComparison.OrdinalIgnoreCase);
-                    bool isBlocked = string.Equals(info.BlockStatus, "B", StringComparison.OrdinalIgnoreCase);
-                    bool hasExistingBp = !string.IsNullOrWhiteSpace(info.ExistingSapBpSummary);
+                    Left = 82,
+                    Top = 13,
+                    Width = 270,
+                    Height = 28,
+                    MaxLength = 15,
+                    CharacterCasing = CharacterCasing.Upper,
+                    Font = new Font("Consolas", 12f, FontStyle.Bold),
+                    Text = (initialGstin ?? "").Trim().ToUpperInvariant()
+                };
 
-                    dlg.Text = $"GSTIN Verification Details — {info.Gstin}";
-                    dlg.Width = 620;
-                    dlg.Height = hasExistingBp ? 610 : 570;
-                    dlg.FormBorderStyle = FormBorderStyle.FixedDialog;
-                    dlg.StartPosition = FormStartPosition.CenterScreen;
-                    dlg.TopMost = true;
-                    dlg.MaximizeBox = false;
-                    dlg.MinimizeBox = false;
-                    dlg.BackColor = Color.White;
+                System.Windows.Forms.Button btnVerify = new System.Windows.Forms.Button
+                {
+                    Text = "Verify GST",
+                    Left = 365,
+                    Top = 12,
+                    Width = 115,
+                    Height = 30,
+                    BackColor = Color.FromArgb(0, 102, 204),
+                    ForeColor = Color.White,
+                    FlatStyle = FlatStyle.Flat,
+                    Font = new Font("Segoe UI", 9.5f, FontStyle.Bold)
+                };
 
-                    // 1. Top Status Banner
-                    Panel banner = new Panel
-                    {
-                        Left = 0,
-                        Top = 0,
-                        Width = dlg.ClientSize.Width,
-                        Height = 52,
-                        BackColor = isActive ? Color.FromArgb(232, 245, 233) : Color.FromArgb(255, 235, 238)
-                    };
-                    string bannerText = isActive
-                        ? $"GSTIN VERIFIED — {info.StatusDesc}"
-                        : $"WARNING: GSTIN STATUS IS {info.StatusDesc.ToUpperInvariant()}";
-                    if (isBlocked) bannerText += "  |  E-WAY BILL BLOCKED";
+                System.Windows.Forms.Button btnCopy = new System.Windows.Forms.Button
+                {
+                    Text = "Copy Details",
+                    Left = 490,
+                    Top = 12,
+                    Width = 112,
+                    Height = 30,
+                    Enabled = false,
+                    Font = new Font("Segoe UI", 9f)
+                };
 
-                    Label lblBanner = new Label
-                    {
-                        Left = 18,
-                        Top = 14,
-                        Width = 570,
-                        Height = 26,
-                        Text = bannerText,
-                        ForeColor = isActive && !isBlocked ? Color.FromArgb(27, 94, 32) : Color.FromArgb(183, 28, 28),
-                        Font = new Font("Segoe UI", 11f, FontStyle.Bold)
-                    };
-                    banner.Controls.Add(lblBanner);
-                    dlg.Controls.Add(banner);
+                // Status banner
+                Panel banner = new Panel
+                {
+                    Left = 18,
+                    Top = 52,
+                    Width = 584,
+                    Height = 40,
+                    BackColor = Color.FromArgb(240, 244, 248)
+                };
+                Label lblBanner = new Label
+                {
+                    Left = 12,
+                    Top = 10,
+                    Width = 560,
+                    Height = 22,
+                    Text = "Click 'Verify GST' to fetch live details from CharteredInfo GST Portal.",
+                    ForeColor = Color.FromArgb(55, 71, 79),
+                    Font = new Font("Segoe UI", 9.5f, FontStyle.Bold)
+                };
+                banner.Controls.Add(lblBanner);
 
-                    int y = 62;
+                // Duplicate SAP BP strip
+                Label lblDup = new Label
+                {
+                    Left = 18,
+                    Top = 98,
+                    Width = 584,
+                    Height = 22,
+                    Text = string.IsNullOrWhiteSpace(ctx.ExistingSapBpSummary)
+                        ? ""
+                        : $"Existing SAP BP with this GSTIN: {ctx.ExistingSapBpSummary}",
+                    ForeColor = Color.FromArgb(230, 81, 0),
+                    Font = new Font("Segoe UI", 8.5f, FontStyle.Bold)
+                };
 
-                    // 2. Duplicate SAP BP Warning Banner (if GSTIN already exists in SAP)
-                    if (hasExistingBp)
-                    {
-                        Panel dupPanel = new Panel
-                        {
-                            Left = 18,
-                            Top = y,
-                            Width = 568,
-                            Height = 36,
-                            BackColor = Color.FromArgb(255, 248, 225)
-                        };
-                        Label lblDup = new Label
-                        {
-                            Left = 10,
-                            Top = 9,
-                            Width = 548,
-                            Height = 20,
-                            Text = $"Already exists in SAP BP Master: {info.ExistingSapBpSummary}",
-                            ForeColor = Color.FromArgb(230, 81, 0),
-                            Font = new Font("Segoe UI", 9f, FontStyle.Bold)
-                        };
-                        dupPanel.Controls.Add(lblDup);
-                        dlg.Controls.Add(dupPanel);
-                        y += 44;
-                    }
+                dlg.Controls.Add(lblInput);
+                dlg.Controls.Add(txtGstin);
+                dlg.Controls.Add(btnVerify);
+                dlg.Controls.Add(btnCopy);
+                dlg.Controls.Add(banner);
+                dlg.Controls.Add(lblDup);
 
-                    // Helper to add read-only selectable detail rows
-                    Action<string, string, bool> addRow = (label, value, isBold) =>
-                    {
-                        Label lbl = new Label
-                        {
-                            Left = 18,
-                            Top = y + 3,
-                            Width = 155,
-                            Height = 20,
-                            Text = label,
-                            ForeColor = Color.FromArgb(80, 80, 80),
-                            Font = new Font("Segoe UI", 9f, FontStyle.Bold)
-                        };
-                        TextBox tb = new TextBox
-                        {
-                            Left = 178,
-                            Top = y,
-                            Width = 408,
-                            Height = 22,
-                            ReadOnly = true,
-                            BackColor = Color.FromArgb(248, 249, 250),
-                            BorderStyle = BorderStyle.FixedSingle,
-                            Text = string.IsNullOrWhiteSpace(value) ? "-" : value,
-                            Font = new Font("Segoe UI", 9.5f, isBold ? FontStyle.Bold : FontStyle.Regular)
-                        };
-                        dlg.Controls.Add(lbl);
-                        dlg.Controls.Add(tb);
-                        y += 28;
-                    };
-
-                    string stateDisplay = info.StateCode;
-                    if (!string.IsNullOrWhiteSpace(info.StateName))
-                        stateDisplay = $"{info.StateCode} - {info.StateName}" + (string.IsNullOrWhiteSpace(info.SapStateCode) ? "" : $" ({info.SapStateCode})");
-
-                    addRow("GSTIN:", info.Gstin, true);
-                    addRow("PAN:", info.Pan, false);
-                    addRow("Legal Name:", info.LegalName, true);
-                    addRow("Trade Name:", info.TradeName, true);
-                    addRow("GST Status:", info.StatusDesc, true);
-                    addRow("Taxpayer Type:", info.TaxpayerTypeDesc, false);
-                    addRow("E-Way Bill Status:", info.BlockStatusDesc, isBlocked);
-                    addRow("Registration Date:", info.RegistrationDate, false);
-                    addRow("Cancellation Date:", info.DeregistrationDate, !string.IsNullOrWhiteSpace(info.DeregistrationDate));
-                    addRow("State:", stateDisplay, false);
-                    addRow("Door / Bldg / Floor:", JoinNonEmpty(", ", info.AddrBno, info.AddrFlno, info.AddrBnm), false);
-                    addRow("Street:", info.AddrSt, false);
-                    addRow("Locality / City:", info.AddrLoc, false);
-                    addRow("Pincode:", info.Pincode, false);
-
-                    // Full Address multiline box
-                    Label lblAddr = new Label
+                int y = 124;
+                Func<string, bool, TextBox> addRow = (label, isBold) =>
+                {
+                    Label lbl = new Label
                     {
                         Left = 18,
                         Top = y + 3,
                         Width = 155,
                         Height = 20,
-                        Text = "Full Address:",
+                        Text = label,
                         ForeColor = Color.FromArgb(80, 80, 80),
                         Font = new Font("Segoe UI", 9f, FontStyle.Bold)
                     };
-                    TextBox txtAddr = new TextBox
+                    TextBox tb = new TextBox
                     {
                         Left = 178,
                         Top = y,
-                        Width = 408,
-                        Height = 52,
-                        Multiline = true,
+                        Width = 424,
+                        Height = 22,
                         ReadOnly = true,
-                        ScrollBars = ScrollBars.Vertical,
                         BackColor = Color.FromArgb(248, 249, 250),
                         BorderStyle = BorderStyle.FixedSingle,
-                        Text = string.IsNullOrWhiteSpace(info.FullAddress) ? "-" : info.FullAddress,
-                        Font = new Font("Segoe UI", 9f)
+                        Text = "",
+                        Font = new Font("Segoe UI", 9.5f, isBold ? FontStyle.Bold : FontStyle.Regular)
                     };
-                    dlg.Controls.Add(lblAddr);
-                    dlg.Controls.Add(txtAddr);
-                    y += 62;
+                    dlg.Controls.Add(lbl);
+                    dlg.Controls.Add(tb);
+                    y += 28;
+                    return tb;
+                };
 
-                    // Buttons
-                    System.Windows.Forms.Button btnCopy = new System.Windows.Forms.Button
-                    {
-                        Text = "Copy Details",
-                        Left = 376,
-                        Top = y,
-                        Width = 105,
-                        Height = 30,
-                        Font = new Font("Segoe UI", 9f)
-                    };
-                    btnCopy.Click += (s, e) =>
+                TextBox tbGstin = addRow("GSTIN:", true);
+                TextBox tbPan = addRow("PAN:", false);
+                TextBox tbLegal = addRow("Legal Name:", true);
+                TextBox tbTrade = addRow("Trade Name:", true);
+                TextBox tbStatus = addRow("GST Status:", true);
+                TextBox tbTxp = addRow("Taxpayer Type:", false);
+                TextBox tbBlk = addRow("E-Way Bill Status:", false);
+                TextBox tbReg = addRow("Registration Date:", false);
+                TextBox tbDreg = addRow("Cancellation Date:", false);
+                TextBox tbState = addRow("State:", false);
+                TextBox tbDoor = addRow("Door / Bldg / Floor:", false);
+                TextBox tbStreet = addRow("Street:", false);
+                TextBox tbLoc = addRow("Locality / City:", false);
+                TextBox tbPin = addRow("Pincode:", false);
+
+                Label lblAddr = new Label
+                {
+                    Left = 18,
+                    Top = y + 3,
+                    Width = 155,
+                    Height = 20,
+                    Text = "Full Address:",
+                    ForeColor = Color.FromArgb(80, 80, 80),
+                    Font = new Font("Segoe UI", 9f, FontStyle.Bold)
+                };
+                TextBox tbFullAddr = new TextBox
+                {
+                    Left = 178,
+                    Top = y,
+                    Width = 424,
+                    Height = 48,
+                    Multiline = true,
+                    ReadOnly = true,
+                    ScrollBars = ScrollBars.Vertical,
+                    BackColor = Color.FromArgb(248, 249, 250),
+                    BorderStyle = BorderStyle.FixedSingle,
+                    Font = new Font("Segoe UI", 9f)
+                };
+                dlg.Controls.Add(lblAddr);
+                dlg.Controls.Add(tbFullAddr);
+                y += 56;
+
+                System.Windows.Forms.Button btnClose = new System.Windows.Forms.Button
+                {
+                    Text = "Close",
+                    Left = 507,
+                    Top = y,
+                    Width = 95,
+                    Height = 30,
+                    DialogResult = DialogResult.Cancel,
+                    Font = new Font("Segoe UI", 9f)
+                };
+                dlg.Controls.Add(btnClose);
+                dlg.AcceptButton = btnVerify;
+                dlg.CancelButton = btnClose;
+
+                GstinDetailsResult lastResult = null;
+                string lastStateDisplay = "";
+
+                btnCopy.Click += (s, e) =>
+                {
+                    if (lastResult != null)
                     {
                         try
                         {
-                            Clipboard.SetText(BuildCopyText(info, stateDisplay));
+                            Clipboard.SetText(BuildCopyText(lastResult, lastStateDisplay));
                             btnCopy.Text = "Copied!";
                         }
                         catch { }
-                    };
+                    }
+                };
 
-                    System.Windows.Forms.Button btnClose = new System.Windows.Forms.Button
+                btnVerify.Click += async (s, e) =>
+                {
+                    string input = (txtGstin.Text ?? "").Trim().ToUpperInvariant();
+                    btnVerify.Enabled = false;
+                    btnVerify.Text = "Verifying...";
+                    btnCopy.Enabled = false;
+                    btnCopy.Text = "Copy Details";
+                    banner.BackColor = Color.FromArgb(255, 248, 225);
+                    lblBanner.ForeColor = Color.FromArgb(141, 110, 99);
+                    lblBanner.Text = $"Contacting CharteredInfo GST Portal for {input}...";
+
+                    GstinDetailsResult res = await Task.Run(() => GstinVerifyEngine.VerifyGstinUsingContext(ctx, input));
+
+                    btnVerify.Enabled = true;
+                    btnVerify.Text = "Verify GST";
+
+                    if (res == null || !res.Success)
                     {
-                        Text = "Close",
-                        Left = 491,
-                        Top = y,
-                        Width = 95,
-                        Height = 30,
-                        DialogResult = DialogResult.OK,
-                        BackColor = Color.FromArgb(0, 102, 204),
-                        ForeColor = Color.White,
-                        FlatStyle = FlatStyle.Flat,
-                        Font = new Font("Segoe UI", 9f, FontStyle.Bold)
-                    };
+                        banner.BackColor = Color.FromArgb(255, 235, 238);
+                        lblBanner.ForeColor = Color.FromArgb(183, 28, 28);
+                        lblBanner.Text = "Error: " + (res?.ErrorMessage ?? "Unknown error.");
+                        return;
+                    }
 
-                    dlg.Controls.Add(btnCopy);
-                    dlg.Controls.Add(btnClose);
-                    dlg.AcceptButton = btnClose;
-                    dlg.CancelButton = btnClose;
+                    lastResult = res;
+                    bool isActive = string.Equals(res.Status, "ACT", StringComparison.OrdinalIgnoreCase);
+                    bool isBlocked = string.Equals(res.BlockStatus, "B", StringComparison.OrdinalIgnoreCase);
 
-                    dlg.ShowDialog();
-                }
-            });
-            t.SetApartmentState(ApartmentState.STA);
-            t.Start();
-            t.Join();
+                    banner.BackColor = isActive && !isBlocked ? Color.FromArgb(232, 245, 233) : Color.FromArgb(255, 235, 238);
+                    lblBanner.ForeColor = isActive && !isBlocked ? Color.FromArgb(27, 94, 32) : Color.FromArgb(183, 28, 28);
+                    lblBanner.Text = (isActive ? $"GSTIN VERIFIED — {res.StatusDesc}" : $"WARNING — {res.StatusDesc.ToUpperInvariant()}")
+                        + (isBlocked ? "  |  E-WAY BILL BLOCKED" : "");
+
+                    lastStateDisplay = string.IsNullOrWhiteSpace(res.StateName)
+                        ? res.StateCode
+                        : $"{res.StateCode} - {res.StateName} ({res.SapStateCode})";
+
+                    tbGstin.Text = ValOrDash(res.Gstin);
+                    tbPan.Text = ValOrDash(res.Pan);
+                    tbLegal.Text = ValOrDash(res.LegalName);
+                    tbTrade.Text = ValOrDash(res.TradeName);
+                    tbStatus.Text = ValOrDash(res.StatusDesc);
+                    tbTxp.Text = ValOrDash(res.TaxpayerTypeDesc);
+                    tbBlk.Text = ValOrDash(res.BlockStatusDesc);
+                    tbReg.Text = ValOrDash(res.RegistrationDate);
+                    tbDreg.Text = ValOrDash(res.DeregistrationDate);
+                    tbState.Text = ValOrDash(lastStateDisplay);
+                    tbDoor.Text = ValOrDash(JoinNonEmpty(", ", res.AddrBno, res.AddrFlno, res.AddrBnm));
+                    tbStreet.Text = ValOrDash(res.AddrSt);
+                    tbLoc.Text = ValOrDash(res.AddrLoc);
+                    tbPin.Text = ValOrDash(res.Pincode);
+                    tbFullAddr.Text = ValOrDash(res.FullAddress);
+                    btnCopy.Enabled = true;
+                };
+
+                dlg.ShowDialog();
+            }
         }
+
+        private static string ValOrDash(string s) => string.IsNullOrWhiteSpace(s) ? "-" : s;
 
         private static string JoinNonEmpty(string sep, params string[] parts)
         {

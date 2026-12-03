@@ -4,10 +4,19 @@ using System.Data;
 using System.Text.RegularExpressions;
 using GIS.Framework.Helpers;
 using GIS.Framework.Interfaces;
+using GIS.Framework.Models;
 using Newtonsoft.Json.Linq;
 
 namespace GIS.Framework
 {
+    public class GstinVerifyContext
+    {
+        public ApiCredentials Credentials { get; set; }
+        public string LookupBaseUrl { get; set; }
+        public string AuthUrl { get; set; }
+        public string ExistingSapBpSummary { get; set; }
+    }
+
     public class GstinDetailsResult
     {
         public bool Success { get; set; }
@@ -47,101 +56,201 @@ namespace GIS.Framework
 
         private const string DEFAULT_GSTIN_LOOKUP_URL = "https://einvapi.charteredinfo.com/eivital/dec/v1.04/Master/gstin/";
 
-        public static GstinDetailsResult VerifyGstin(IDatabaseHelper dbHelper, string rawGstin)
+        private static readonly Dictionary<string, Tuple<string, string>> IndiaStates = new Dictionary<string, Tuple<string, string>>
         {
-            string gstin = (rawGstin ?? "").Trim().ToUpperInvariant();
-            LoggerHelper.Log($"--- STARTING GSTIN VERIFICATION FOR: {gstin} ---");
+            { "01", Tuple.Create("JK", "Jammu & Kashmir") },
+            { "02", Tuple.Create("HP", "Himachal Pradesh") },
+            { "03", Tuple.Create("PB", "Punjab") },
+            { "04", Tuple.Create("CH", "Chandigarh") },
+            { "05", Tuple.Create("UK", "Uttarakhand") },
+            { "06", Tuple.Create("HR", "Haryana") },
+            { "07", Tuple.Create("DL", "Delhi") },
+            { "08", Tuple.Create("RJ", "Rajasthan") },
+            { "09", Tuple.Create("UP", "Uttar Pradesh") },
+            { "10", Tuple.Create("BR", "Bihar") },
+            { "11", Tuple.Create("SK", "Sikkim") },
+            { "12", Tuple.Create("AR", "Arunachal Pradesh") },
+            { "13", Tuple.Create("NL", "Nagaland") },
+            { "14", Tuple.Create("MN", "Manipur") },
+            { "15", Tuple.Create("MZ", "Mizoram") },
+            { "16", Tuple.Create("TR", "Tripura") },
+            { "17", Tuple.Create("ML", "Meghalaya") },
+            { "18", Tuple.Create("AS", "Assam") },
+            { "19", Tuple.Create("WB", "West Bengal") },
+            { "20", Tuple.Create("JH", "Jharkhand") },
+            { "21", Tuple.Create("OR", "Odisha") },
+            { "22", Tuple.Create("CG", "Chhattisgarh") },
+            { "23", Tuple.Create("MP", "Madhya Pradesh") },
+            { "24", Tuple.Create("GJ", "Gujarat") },
+            { "25", Tuple.Create("DD", "Daman & Diu") },
+            { "26", Tuple.Create("DN", "Dadra & Nagar Haveli") },
+            { "27", Tuple.Create("MH", "Maharashtra") },
+            { "28", Tuple.Create("AP", "Andhra Pradesh (Old)") },
+            { "29", Tuple.Create("KA", "Karnataka") },
+            { "30", Tuple.Create("GA", "Goa") },
+            { "31", Tuple.Create("LD", "Lakshadweep") },
+            { "32", Tuple.Create("KL", "Kerala") },
+            { "33", Tuple.Create("TN", "Tamil Nadu") },
+            { "34", Tuple.Create("PY", "Puducherry") },
+            { "35", Tuple.Create("AN", "Andaman & Nicobar") },
+            { "36", Tuple.Create("TS", "Telangana") },
+            { "37", Tuple.Create("AD", "Andhra Pradesh") },
+            { "38", Tuple.Create("LA", "Ladakh") }
+        };
 
-            if (string.IsNullOrEmpty(gstin))
+        /// <summary>
+        /// Pre-loads credentials, URLs, and optional duplicate BP match on the SAP main COM thread
+        /// so the background UI/HTTP thread never touches SAPbobsCOM.Company (prevents COM deadlocks).
+        /// </summary>
+        public static GstinVerifyContext PrepareContextOnMainThread(IDatabaseHelper dbHelper, string initialGstin)
+        {
+            var ctx = new GstinVerifyContext
             {
-                return new GstinDetailsResult { Success = false, ErrorMessage = "Please enter a GSTIN before clicking Verify GST." };
+                Credentials = CredentialManager.GetDefaultCredentials(dbHelper),
+                LookupBaseUrl = DEFAULT_GSTIN_LOOKUP_URL,
+                AuthUrl = "https://einvapi.charteredinfo.com/v1.03/dec/auth?action=ACCESSTOKEN"
+            };
+
+            try
+            {
+                var dtUrl = dbHelper.ExecuteQuery("SELECT MAX(\"U_Url\") FROM \"@GIS_EI_OAPI\" WHERE \"U_Action\" = 'GetGSTINDetails'");
+                if (dtUrl != null && dtUrl.Rows.Count > 0 && dtUrl.Rows[0][0] != DBNull.Value)
+                {
+                    string u = dtUrl.Rows[0][0].ToString().Trim();
+                    if (!string.IsNullOrEmpty(u)) ctx.LookupBaseUrl = u;
+                }
+            }
+            catch { }
+
+            try
+            {
+                var dtAuth = dbHelper.ExecuteQuery("SELECT MAX(\"U_Url\") FROM \"@GIS_EI_OAPI\" WHERE \"U_Action\" = 'GenerateKey'");
+                if (dtAuth != null && dtAuth.Rows.Count > 0 && dtAuth.Rows[0][0] != DBNull.Value && !string.IsNullOrWhiteSpace(dtAuth.Rows[0][0].ToString()))
+                {
+                    ctx.AuthUrl = dtAuth.Rows[0][0].ToString().Trim();
+                }
+                else
+                {
+                    var dtEwAuth = dbHelper.ExecuteQuery("SELECT MAX(\"U_Url\") FROM \"@GIS_EW_OAPI\" WHERE \"U_Action\" = 'GenerateKey'");
+                    if (dtEwAuth != null && dtEwAuth.Rows.Count > 0 && dtEwAuth.Rows[0][0] != DBNull.Value && !string.IsNullOrWhiteSpace(dtEwAuth.Rows[0][0].ToString()))
+                    {
+                        ctx.AuthUrl = dtEwAuth.Rows[0][0].ToString().Trim();
+                    }
+                }
+            }
+            catch { }
+
+            string clean = (initialGstin ?? "").Trim().ToUpperInvariant();
+            if (!string.IsNullOrEmpty(clean))
+            {
+                ctx.ExistingSapBpSummary = FindExistingSapBp(dbHelper, clean);
             }
 
+            return ctx;
+        }
+
+        /// <summary>
+        /// Pure HTTP verification safe to run on any background thread (no SAP COM calls).
+        /// </summary>
+        public static GstinDetailsResult VerifyGstinUsingContext(GstinVerifyContext ctx, string rawGstin)
+        {
+            string gstin = (rawGstin ?? "").Trim().ToUpperInvariant();
+            LoggerHelper.Log($"--- STARTING GSTIN VERIFICATION (OFF-UI) FOR: {gstin} ---");
+
+            if (string.IsNullOrEmpty(gstin))
+                return new GstinDetailsResult { Success = false, ErrorMessage = "Please enter a GSTIN before clicking Verify GST." };
+
             if (!GstinRegex.IsMatch(gstin))
-            {
                 return new GstinDetailsResult
                 {
                     Success = false,
                     Gstin = gstin,
                     ErrorMessage = $"Invalid GSTIN format: '{gstin}'. A valid GSTIN must be 15 characters (e.g., 36AFHFS8342B1ZZ)."
                 };
-            }
 
             try
             {
-                // 1. Resolve CharteredInfo credentials (prefers any branch with a live cached token)
-                var credentials = CredentialManager.GetDefaultCredentials(dbHelper);
-
-                // 2. Acquire valid AuthToken
-                var tokenResponse = AuthHelper.GetAuthTokenForCredentialsSync(dbHelper, credentials, forceRefresh: false);
+                var creds = ctx.Credentials;
+                var tokenResponse = AuthHelper.FetchTokenHttpOnlySync(creds, ctx.AuthUrl, forceRefresh: false);
                 string authToken = tokenResponse?.Data?.AuthToken;
                 if (string.IsNullOrEmpty(authToken))
-                {
                     return new GstinDetailsResult { Success = false, Gstin = gstin, ErrorMessage = "Failed to acquire CharteredInfo AuthToken." };
-                }
 
-                // 3. Resolve lookup base URL from @GIS_EI_OAPI (or fallback to verified v1.04 endpoint)
-                string baseUrl = DEFAULT_GSTIN_LOOKUP_URL;
-                try
-                {
-                    var dtUrl = dbHelper.ExecuteQuery("SELECT MAX(\"U_Url\") FROM \"@GIS_EI_OAPI\" WHERE \"U_Action\" = 'GetGSTINDetails'");
-                    if (dtUrl != null && dtUrl.Rows.Count > 0 && dtUrl.Rows[0][0] != DBNull.Value)
-                    {
-                        string dbUrl = dtUrl.Rows[0][0].ToString().Trim();
-                        if (!string.IsNullOrEmpty(dbUrl)) baseUrl = dbUrl;
-                    }
-                }
-                catch { }
-
+                string baseUrl = string.IsNullOrWhiteSpace(ctx.LookupBaseUrl) ? DEFAULT_GSTIN_LOOKUP_URL : ctx.LookupBaseUrl.Trim();
                 if (!baseUrl.EndsWith("/")) baseUrl += "/";
                 string targetUrl = baseUrl + Uri.EscapeDataString(gstin);
 
-                // 4. Call CharteredInfo Master GSTIN API
-                string apiResponse = ApiRunner.GetRequest(
-                    authToken,
-                    credentials.GSTIN,
-                    credentials.UserName,
-                    credentials.AspPassword,
-                    credentials.AspId,
-                    targetUrl);
+                string apiResponse = ApiRunner.GetRequest(authToken, creds.GSTIN, creds.UserName, creds.AspPassword, creds.AspId, targetUrl);
 
-                // 5. Auto-heal on GSP752 / expired AuthToken
                 if (AuthHelper.IsTokenExpiredError(apiResponse))
                 {
-                    LoggerHelper.Log($"Token rejected (GSP752) during GSTIN verify for {credentials.GSTIN}. Refreshing token and retrying...");
-                    var freshToken = AuthHelper.GetAuthTokenForCredentialsSync(dbHelper, credentials, forceRefresh: true);
+                    LoggerHelper.Log($"Token rejected (GSP752) for {creds.GSTIN}. Refreshing token and retrying...");
+                    var freshToken = AuthHelper.FetchTokenHttpOnlySync(creds, ctx.AuthUrl, forceRefresh: true);
                     if (!string.IsNullOrEmpty(freshToken?.Data?.AuthToken))
                     {
-                        apiResponse = ApiRunner.GetRequest(
-                            freshToken.Data.AuthToken,
-                            credentials.GSTIN,
-                            credentials.UserName,
-                            credentials.AspPassword,
-                            credentials.AspId,
-                            targetUrl);
+                        apiResponse = ApiRunner.GetRequest(freshToken.Data.AuthToken, creds.GSTIN, creds.UserName, creds.AspPassword, creds.AspId, targetUrl);
                     }
                 }
 
-                // 6. Parse CharteredInfo response
                 var parsed = ParseGstinResponse(gstin, apiResponse);
-
-                // 7. Enrich with SAP State Name (OCST) & Duplicate BP Check (OCRD/CRD1)
                 if (parsed.Success)
                 {
-                    EnrichFromSap(dbHelper, parsed);
+                    ApplyStaticStateInfo(parsed);
+                    parsed.ExistingSapBpSummary = ctx.ExistingSapBpSummary;
                 }
-
                 return parsed;
             }
             catch (Exception ex)
             {
-                LoggerHelper.LogError("GstinVerifyEngine.VerifyGstin", ex);
-                return new GstinDetailsResult
+                LoggerHelper.LogError("GstinVerifyEngine.VerifyGstinUsingContext", ex);
+                return new GstinDetailsResult { Success = false, Gstin = gstin, ErrorMessage = ex.Message };
+            }
+        }
+
+        public static GstinDetailsResult VerifyGstin(IDatabaseHelper dbHelper, string rawGstin)
+        {
+            var ctx = PrepareContextOnMainThread(dbHelper, rawGstin);
+            return VerifyGstinUsingContext(ctx, rawGstin);
+        }
+
+        private static string FindExistingSapBp(IDatabaseHelper dbHelper, string cleanGstin)
+        {
+            try
+            {
+                string safeGstin = cleanGstin.Replace("'", "");
+                string bpQ = $@"
+                    SELECT DISTINCT TOP 5 T0.""CardCode"", T0.""CardName"", T0.""CardType""
+                    FROM ""OCRD"" T0
+                    INNER JOIN ""CRD1"" T1 ON T0.""CardCode"" = T1.""CardCode""
+                    WHERE UPPER(TRIM(IFNULL(T1.""GSTRegnNo"", ''))) = '{safeGstin}'";
+                DataTable dtBp = dbHelper.ExecuteQuery(bpQ);
+                if (dtBp != null && dtBp.Rows.Count > 0)
                 {
-                    Success = false,
-                    Gstin = gstin,
-                    ErrorMessage = ex.Message
-                };
+                    var matches = new List<string>();
+                    foreach (DataRow row in dtBp.Rows)
+                    {
+                        string code = row["CardCode"]?.ToString()?.Trim() ?? "";
+                        string name = row["CardName"]?.ToString()?.Trim() ?? "";
+                        string ctype = row["CardType"]?.ToString()?.Trim() ?? "";
+                        string typeLabel = ctype == "C" ? "Customer" : (ctype == "S" ? "Vendor" : "Lead");
+                        matches.Add($"{code} - {name} ({typeLabel})");
+                    }
+                    return string.Join("; ", matches);
+                }
+            }
+            catch (Exception ex)
+            {
+                LoggerHelper.Log($"Duplicate BP check warning: {ex.Message}");
+            }
+            return "";
+        }
+
+        private static void ApplyStaticStateInfo(GstinDetailsResult info)
+        {
+            if (!string.IsNullOrEmpty(info.StateCode) && IndiaStates.TryGetValue(info.StateCode, out var st))
+            {
+                info.SapStateCode = st.Item1;
+                info.StateName = st.Item2;
             }
         }
 
@@ -242,57 +351,6 @@ namespace GIS.Framework
                 result.Success = false;
                 result.ErrorMessage = "Failed to parse CharteredInfo response: " + ex.Message;
                 return result;
-            }
-        }
-
-        private static void EnrichFromSap(IDatabaseHelper dbHelper, GstinDetailsResult info)
-        {
-            // 1. State Name from OCST
-            try
-            {
-                if (!string.IsNullOrEmpty(info.StateCode))
-                {
-                    string stQ = $"SELECT TOP 1 \"Code\", \"Name\" FROM \"OCST\" WHERE \"GSTCode\" = '{info.StateCode.Replace("'", "")}' AND \"Country\" = 'IN'";
-                    DataTable dtSt = dbHelper.ExecuteQuery(stQ);
-                    if (dtSt != null && dtSt.Rows.Count > 0)
-                    {
-                        info.SapStateCode = dtSt.Rows[0]["Code"]?.ToString()?.Trim() ?? "";
-                        info.StateName = dtSt.Rows[0]["Name"]?.ToString()?.Trim() ?? "";
-                    }
-                }
-            }
-            catch (Exception ex)
-            {
-                LoggerHelper.Log($"OCST lookup warning during GSTIN verify: {ex.Message}");
-            }
-
-            // 2. Duplicate BP check in SAP (OCRD + CRD1)
-            try
-            {
-                string safeGstin = info.Gstin.Replace("'", "");
-                string bpQ = $@"
-                    SELECT DISTINCT TOP 5 T0.""CardCode"", T0.""CardName"", T0.""CardType""
-                    FROM ""OCRD"" T0
-                    INNER JOIN ""CRD1"" T1 ON T0.""CardCode"" = T1.""CardCode""
-                    WHERE UPPER(TRIM(IFNULL(T1.""GSTRegnNo"", ''))) = '{safeGstin}'";
-                DataTable dtBp = dbHelper.ExecuteQuery(bpQ);
-                if (dtBp != null && dtBp.Rows.Count > 0)
-                {
-                    var matches = new List<string>();
-                    foreach (DataRow row in dtBp.Rows)
-                    {
-                        string code = row["CardCode"]?.ToString()?.Trim() ?? "";
-                        string name = row["CardName"]?.ToString()?.Trim() ?? "";
-                        string ctype = row["CardType"]?.ToString()?.Trim() ?? "";
-                        string typeLabel = ctype == "C" ? "Customer" : (ctype == "S" ? "Vendor" : "Lead");
-                        matches.Add($"{code} - {name} ({typeLabel})");
-                    }
-                    info.ExistingSapBpSummary = string.Join("; ", matches);
-                }
-            }
-            catch (Exception ex)
-            {
-                LoggerHelper.Log($"Duplicate BP check warning during GSTIN verify: {ex.Message}");
             }
         }
 

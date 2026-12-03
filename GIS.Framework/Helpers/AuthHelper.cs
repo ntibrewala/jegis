@@ -96,7 +96,7 @@ namespace GIS.Framework.Helpers
             }
             
             LoggerHelper.Log($"No valid token in cache. Making live HTTP call to {authUrl}...");
-            var tokenResponse = await HttpHelper.GetAsync<TokenResponse>(authUrl, headers);
+            var tokenResponse = await HttpHelper.GetAsync<TokenResponse>(authUrl, headers).ConfigureAwait(false);
             
             bool isSuccess = tokenResponse.Status == 1 || tokenResponse.status == "1";
             string newToken = tokenResponse.Data?.AuthToken ?? tokenResponse.authtoken;
@@ -139,7 +139,7 @@ namespace GIS.Framework.Helpers
 
         public static TokenResponse GetCharteredAuthTokenSync(IDatabaseHelper dbHelper, string objType, string docEntry, bool forceRefresh = false)
         {
-            return GetCharteredAuthTokenAsync(dbHelper, objType, docEntry, forceRefresh).GetAwaiter().GetResult();
+            return Task.Run(() => GetCharteredAuthTokenAsync(dbHelper, objType, docEntry, forceRefresh)).GetAwaiter().GetResult();
         }
 
         public static async Task<TokenResponse> GetAuthTokenForCredentialsAsync(IDatabaseHelper dbHelper, Models.ApiCredentials credentials, bool forceRefresh = false)
@@ -208,7 +208,7 @@ namespace GIS.Framework.Helpers
             if (forceRefresh)
                 headers["ForceRefreshAccessToken"] = "true";
 
-            var tokenResponse = await HttpHelper.GetAsync<TokenResponse>(authUrl, headers);
+            var tokenResponse = await HttpHelper.GetAsync<TokenResponse>(authUrl, headers).ConfigureAwait(false);
             bool isSuccess = tokenResponse != null && (tokenResponse.Status == 1 || tokenResponse.status == "1");
             string newToken = tokenResponse?.Data?.AuthToken ?? tokenResponse?.authtoken;
             string apiExpiry = tokenResponse?.Data?.TokenExpiry ?? tokenResponse?.TokenExpiry;
@@ -233,9 +233,61 @@ namespace GIS.Framework.Helpers
             throw new Exception($"Auth API Error: {tokenResponse?.error?.message ?? tokenResponse?.ErrorDetails ?? "Unknown Error or Missing Token"}");
         }
 
+        public static TokenResponse FetchTokenHttpOnlySync(Models.ApiCredentials credentials, string authUrl, bool forceRefresh = false)
+        {
+            if (credentials == null || string.IsNullOrEmpty(credentials.GSTIN))
+                throw new Exception("Valid company GST credentials are required.");
+
+            if (!forceRefresh && !string.IsNullOrEmpty(credentials.ExistingAuthToken))
+            {
+                return new TokenResponse
+                {
+                    Status = 1,
+                    Data = new TokenData
+                    {
+                        AuthToken = credentials.ExistingAuthToken,
+                        TokenExpiry = credentials.ExistingTokenExpiry?.ToString("yyyy-MM-dd HH:mm:ss")
+                    }
+                };
+            }
+
+            if (string.IsNullOrEmpty(authUrl))
+                authUrl = "https://einvapi.charteredinfo.com/v1.03/dec/auth?action=ACCESSTOKEN";
+
+            var headers = new Dictionary<string, string>
+            {
+                { "aspid", credentials.AspId },
+                { "password", credentials.AspPassword },
+                { "Gstin", credentials.GSTIN },
+                { "user_name", credentials.UserName },
+                { "UserName", credentials.UserName },
+                { "eInvPwd", credentials.ApiPassword },
+                { "EwbPwd", credentials.ApiPassword },
+                { "ip-usr", "127.0.0.1" }
+            };
+
+            if (forceRefresh)
+                headers["ForceRefreshAccessToken"] = "true";
+
+            var tokenResponse = Task.Run(() => HttpHelper.GetAsync<TokenResponse>(authUrl, headers)).GetAwaiter().GetResult();
+            bool isSuccess = tokenResponse != null && (tokenResponse.Status == 1 || tokenResponse.status == "1");
+            string newToken = tokenResponse?.Data?.AuthToken ?? tokenResponse?.authtoken;
+            string apiExpiry = tokenResponse?.Data?.TokenExpiry ?? tokenResponse?.TokenExpiry;
+
+            if (isSuccess && !string.IsNullOrEmpty(newToken))
+            {
+                if (tokenResponse.Data == null)
+                    tokenResponse.Data = new TokenData { AuthToken = newToken, TokenExpiry = apiExpiry };
+                credentials.ExistingAuthToken = newToken;
+                return tokenResponse;
+            }
+
+            throw new Exception($"Auth API Error: {tokenResponse?.error?.message ?? tokenResponse?.ErrorDetails ?? "Unknown Error or Missing Token"}");
+        }
+
         public static TokenResponse GetAuthTokenForCredentialsSync(IDatabaseHelper dbHelper, Models.ApiCredentials credentials, bool forceRefresh = false)
         {
-            return GetAuthTokenForCredentialsAsync(dbHelper, credentials, forceRefresh).GetAwaiter().GetResult();
+            return Task.Run(() => GetAuthTokenForCredentialsAsync(dbHelper, credentials, forceRefresh)).GetAwaiter().GetResult();
         }
     }
 }
