@@ -171,12 +171,27 @@ namespace GIS.Framework.Helpers
             }
 
             string authUrl = "";
-            var dtUrl = dbHelper.ExecuteQuery("SELECT MAX(\"U_Url\") FROM \"@GIS_EI_OAPI\" WHERE \"U_Action\" = 'GenerateKey'");
-            if (dtUrl != null && dtUrl.Rows.Count > 0 && dtUrl.Rows[0][0] != DBNull.Value)
-                authUrl = dtUrl.Rows[0][0].ToString().Trim();
+            try
+            {
+                var dtUrl = dbHelper.ExecuteQuery("SELECT MAX(\"U_Url\") FROM \"@GIS_EI_OAPI\" WHERE \"U_Action\" = 'GenerateKey'");
+                if (dtUrl != null && dtUrl.Rows.Count > 0 && dtUrl.Rows[0][0] != DBNull.Value)
+                    authUrl = dtUrl.Rows[0][0].ToString().Trim();
+            }
+            catch { }
 
             if (string.IsNullOrEmpty(authUrl))
-                authUrl = "https://einvapi.charteredinfo.com/eivital/dec/v1.04/auth";
+            {
+                try
+                {
+                    var dtEwUrl = dbHelper.ExecuteQuery("SELECT MAX(\"U_Url\") FROM \"@GIS_EW_OAPI\" WHERE \"U_Action\" = 'GenerateKey'");
+                    if (dtEwUrl != null && dtEwUrl.Rows.Count > 0 && dtEwUrl.Rows[0][0] != DBNull.Value)
+                        authUrl = dtEwUrl.Rows[0][0].ToString().Trim();
+                }
+                catch { }
+            }
+
+            if (string.IsNullOrEmpty(authUrl))
+                authUrl = "https://einvapi.charteredinfo.com/v1.03/dec/auth?action=ACCESSTOKEN";
 
             var headers = new Dictionary<string, string>
             {
