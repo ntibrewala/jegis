@@ -11,6 +11,9 @@ namespace GIS.AddOn
         // Reference to the ConnectionManager to get the Application object
         private ConnectionManager _connectionManager;
 
+        // Jay Extrutech (JEGIS): E-Way Bill only (false). Bhavya Polyfilms (GIS): E-Invoice + E-Way Bill (true).
+        private const bool REQUIRE_EINVOICE_FOR_PRINT = false;
+
         public UIEventHandler(ConnectionManager connectionManager)
         {
             _connectionManager = connectionManager;
@@ -19,7 +22,18 @@ namespace GIS.AddOn
 
             // Subscribe to SAP UI events
             _connectionManager.SboApplication.ItemEvent += new SAPbouiCOM._IApplicationEvents_ItemEventEventHandler(SboApplication_ItemEvent);
-            LoggerHelper.Log("UIEventHandler initialized and listening for SAP events.");
+            _connectionManager.SboApplication.MenuEvent += new SAPbouiCOM._IApplicationEvents_MenuEventEventHandler(SboApplication_MenuEvent);
+            LoggerHelper.Log("UIEventHandler initialized and listening for SAP Item & Menu events.");
+        }
+
+        private void SboApplication_MenuEvent(ref SAPbouiCOM.MenuEvent pVal, out bool BubbleEvent)
+        {
+            InvoicePrintBlocker.HandleMenuEvent(
+                _connectionManager.SboApplication,
+                _connectionManager.Company,
+                ref pVal,
+                out BubbleEvent,
+                REQUIRE_EINVOICE_FOR_PRINT);
         }
 
         private void SetFilters()
@@ -54,6 +68,9 @@ namespace GIS.AddOn
             oFilter.AddEx("GIS_OUPV");
             oFilter.AddEx("GIS_OEXT");
             oFilter.AddEx("GIS_OUPT");
+
+            // 5. Filter for MENU_CLICK (Print / Preview / PDF / Email Blocker on A/R Invoice)
+            oFilters.Add(SAPbouiCOM.BoEventTypes.et_MENU_CLICK);
 
             _connectionManager.SboApplication.SetFilter(oFilters);
             LoggerHelper.Log("Event filters applied successfully.");
