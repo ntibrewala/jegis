@@ -23,7 +23,9 @@ namespace GIS.AddOn
             // Subscribe to SAP UI events
             _connectionManager.SboApplication.ItemEvent += new SAPbouiCOM._IApplicationEvents_ItemEventEventHandler(SboApplication_ItemEvent);
             _connectionManager.SboApplication.MenuEvent += new SAPbouiCOM._IApplicationEvents_MenuEventEventHandler(SboApplication_MenuEvent);
-            LoggerHelper.Log("UIEventHandler initialized and listening for SAP Item & Menu events.");
+            _connectionManager.SboApplication.PrintEvent += new SAPbouiCOM._IApplicationEvents_PrintEventEventHandler(SboApplication_PrintEvent);
+            _connectionManager.SboApplication.ReportDataEvent += new SAPbouiCOM._IApplicationEvents_ReportDataEventEventHandler(SboApplication_ReportDataEvent);
+            LoggerHelper.Log("UIEventHandler initialized and listening for SAP Item, Menu, Print & ReportData events.");
         }
 
         private void SboApplication_MenuEvent(ref SAPbouiCOM.MenuEvent pVal, out bool BubbleEvent)
@@ -32,6 +34,26 @@ namespace GIS.AddOn
                 _connectionManager.SboApplication,
                 _connectionManager.Company,
                 ref pVal,
+                out BubbleEvent,
+                REQUIRE_EINVOICE_FOR_PRINT);
+        }
+
+        private void SboApplication_PrintEvent(ref SAPbouiCOM.PrintEventInfo eventInfo, out bool BubbleEvent)
+        {
+            InvoicePrintBlocker.HandlePrintEvent(
+                _connectionManager.SboApplication,
+                _connectionManager.Company,
+                ref eventInfo,
+                out BubbleEvent,
+                REQUIRE_EINVOICE_FOR_PRINT);
+        }
+
+        private void SboApplication_ReportDataEvent(ref SAPbouiCOM.ReportDataInfo eventInfo, out bool BubbleEvent)
+        {
+            InvoicePrintBlocker.HandleReportDataEvent(
+                _connectionManager.SboApplication,
+                _connectionManager.Company,
+                ref eventInfo,
                 out BubbleEvent,
                 REQUIRE_EINVOICE_FOR_PRINT);
         }
@@ -74,8 +96,12 @@ namespace GIS.AddOn
             oFilter = oFilters.Add(SAPbouiCOM.BoEventTypes.et_FORM_RESIZE);
             oFilter.AddEx("134");
 
-            // 5. Filter for MENU_CLICK (Print / Preview / PDF / Email Blocker on A/R Invoice)
+            // 5. Filter for MENU_CLICK, PRINT, and PRINT_DATA (blocks Print, Preview, Select Layout & Preview, Crystal/PLD, PDF, Email)
             oFilters.Add(SAPbouiCOM.BoEventTypes.et_MENU_CLICK);
+            oFilter = oFilters.Add(SAPbouiCOM.BoEventTypes.et_PRINT);
+            oFilter.AddEx("133");
+            oFilter = oFilters.Add(SAPbouiCOM.BoEventTypes.et_PRINT_DATA);
+            oFilter.AddEx("133");
 
             _connectionManager.SboApplication.SetFilter(oFilters);
             LoggerHelper.Log("Event filters applied successfully.");

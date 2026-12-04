@@ -11,15 +11,22 @@ namespace GIS.AddOn
         // Cutoff date: enforce on invoices dated on or after 1 Dec 2026
         private const string CUTOFF_DATE = "2026-12-01";
 
-        // SAP Business One Menu UIDs for Print, Print Preview, Print Sequence, Export PDF/Word, and Send Email
+        // SAP Business One Menu UIDs for Print, Preview, Preview Layouts, Print Layouts, Export PDF/Word, and Send Email
         private static readonly HashSet<string> BlockedMenuUids = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
         {
             "519",  // Print Preview
             "520",  // Print
+            "521",  // Print Layout Designer / Layouts
             "522",  // Print Sequence
+            "523",  // Preview External Crystal Reports
+            "524",  // Print External Crystal Reports
+            "525",  // Preview Layouts... (Select Layout and Preview)
+            "526",  // Print Layouts...
             "7176", // Export to PDF
             "7177", // Export to MS Word
-            "6659"  // Send E-Mail
+            "6659", // Send E-Mail
+            "6660", // Send E-Mail (Layout)
+            "6661"  // Send E-Mail (Attachment)
         };
 
         /// <summary>
@@ -130,8 +137,8 @@ namespace GIS.AddOn
         }
 
         /// <summary>
-        /// LAYER 2 (Print / Preview / PDF / Word / Email Blocker):
-        /// Blocks printing/exporting any active A/R Invoice (>= 2026-12-01) missing E-Invoice and/or E-Way Bill.
+        /// LAYER 2A (MenuEvent): Intercepts Print, Preview, Preview Layouts, Print Layouts, Export PDF/Word, and Email
+        /// by both MenuUID and Menu Caption (catches Select Layout and Preview across all SAP B1 versions).
         /// </summary>
         public static void HandleMenuEvent(
             SAPbouiCOM.Application oApplication,
@@ -142,7 +149,7 @@ namespace GIS.AddOn
         {
             BubbleEvent = true;
 
-            if (!pVal.BeforeAction || !BlockedMenuUids.Contains(pVal.MenuUID))
+            if (!pVal.BeforeAction)
             {
                 return;
             }
@@ -157,82 +164,190 @@ namespace GIS.AddOn
                     return; // Only enforce on A/R Invoice (Form 133)
                 }
 
-                string docEntry = "";
-                try
+                bool isPrintMenu = BlockedMenuUids.Contains(pVal.MenuUID);
+                if (!isPrintMenu)
                 {
-                    docEntry = activeForm.DataSources.DBDataSources.Item("OINV").GetValue("DocEntry", 0).Trim();
+                    // Dynamic fallback: inspect menu text so "Select Layout and Preview", "Preview Layouts...", etc. are always caught
+                    try
+                    {
+                        string menuCaption = oApplication.Menus.Item(pVal.MenuUID).String ?? "";
+                        if (menuCaption.IndexOf("Preview", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                            menuCaption.IndexOf("Print", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                            menuCaption.IndexOf("Layout", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                            menuCaption.IndexOf("PDF", StringComparison.OrdinalIgnoreCase) >= 0)
+                        {
+                            isPrintMenu = true;
+                        }
+                    }
+                    catch { }
                 }
-                catch { return; }
 
-                if (string.IsNullOrEmpty(docEntry) || !int.TryParse(docEntry, out int docEntryInt))
-                {
-                    return; // Unsaved / Find mode
-                }
-
-                // Read live status from HANA OINV (avoids stale form cache immediately after generating EWB/IRN)
-                var dbHelper = new DatabaseHelper(oCompany);
-                string sql = $@"
-                    SELECT TOP 1
-                        IFNULL(N.""SeriesName"", '') || '/' || CAST(T0.""DocNum"" AS VARCHAR(20)) AS ""InvNo"",
-                        IFNULL(T0.""DocType"", 'I') AS ""DocType"",
-                        IFNULL(T0.""CANCELED"", 'N') AS ""CANCELED"",
-                        CASE WHEN T0.""DocDate"" >= TO_DATE('{CUTOFF_DATE}', 'YYYY-MM-DD') THEN 'Y' ELSE 'N' END AS ""AfterCutoff"",
-                        IFNULL(TRIM(T0.""U_IRN""), '') AS ""U_IRN"",
-                        IFNULL(TRIM(T0.""U_ewayBNo""), '') AS ""U_ewayBNo"",
-                        IFNULL(TRIM(T12.""BpGSTN""), '') AS ""BpGSTN"",
-                        IFNULL(TRIM(T12.""CountryS""), 'IN') AS ""CountryS""
-                    FROM ""OINV"" T0
-                    LEFT JOIN ""NNM1"" N ON T0.""Series"" = N.""Series""
-                    LEFT JOIN ""INV12"" T12 ON T0.""DocEntry"" = T12.""DocEntry""
-                    WHERE T0.""DocEntry"" = {docEntryInt}";
-
-                System.Data.DataTable dt = dbHelper.ExecuteQuery(sql);
-                if (dt == null || dt.Rows.Count == 0)
+                if (!isPrintMenu)
                 {
                     return;
                 }
 
-                DataRow row = dt.Rows[0];
-                string invNo = row["InvNo"]?.ToString()?.Trim() ?? docEntry;
-                string docType = row["DocType"]?.ToString()?.Trim() ?? "I";
-                string canceled = row["CANCELED"]?.ToString()?.Trim() ?? "N";
-                string afterCutoff = row["AfterCutoff"]?.ToString()?.Trim() ?? "Y";
-                string irn = row["U_IRN"]?.ToString()?.Trim() ?? "";
-                string ewbNo = row["U_ewayBNo"]?.ToString()?.Trim() ?? "";
-                string bpGstin = row["BpGSTN"]?.ToString()?.Trim() ?? "";
-                string countryS = row["CountryS"]?.ToString()?.Trim() ?? "IN";
-
-                // Always allow printing cancelled docs or historical invoices before 2026-12-01
-                if (!string.Equals(canceled, "N", StringComparison.OrdinalIgnoreCase) ||
-                    !string.Equals(afterCutoff, "Y", StringComparison.OrdinalIgnoreCase))
-                {
-                    return;
-                }
-
-                bool isGoods = string.Equals(docType, "I", StringComparison.OrdinalIgnoreCase);
-                bool isB2BOrExport = !string.IsNullOrEmpty(bpGstin) || !string.Equals(countryS, "IN", StringComparison.OrdinalIgnoreCase);
-
-                bool missingEwb = isGoods && (string.IsNullOrEmpty(ewbNo) || ewbNo.IndexOf("CANCEL", StringComparison.OrdinalIgnoreCase) >= 0);
-                bool missingIrn = requireEInvoice && isB2BOrExport && (string.IsNullOrEmpty(irn) || irn.IndexOf("CANCEL", StringComparison.OrdinalIgnoreCase) >= 0);
-
-                if (missingIrn || missingEwb)
-                {
-                    BubbleEvent = false;
-
-                    string missingWhat = (missingIrn && missingEwb)
-                        ? "E-Invoice (U_IRN) and E-Way Bill (U_ewayBNo)"
-                        : (missingIrn ? "E-Invoice (U_IRN)" : "E-Way Bill (U_ewayBNo)");
-
-                    string msg = $"Cannot print or export A/R Invoice {invNo}: Missing active {missingWhat}. Please generate it first.";
-                    LoggerHelper.Log($"[PrintBlocker] Blocked MenuUID={pVal.MenuUID} on OINV DocEntry={docEntryInt} ({invNo}): {missingWhat}");
-
-                    oApplication.StatusBar.SetText(msg, BoMessageTime.bmt_Long, BoStatusBarMessageType.smt_Error);
-                    oApplication.MessageBox(msg, 1, "OK", "", "");
-                }
+                ValidateAndBlockPrintOnForm(oApplication, oCompany, activeForm, $"MenuUID={pVal.MenuUID}", ref BubbleEvent, requireEInvoice);
             }
             catch (Exception ex)
             {
                 LoggerHelper.LogError("InvoicePrintBlocker.HandleMenuEvent", ex);
+            }
+        }
+
+        /// <summary>
+        /// LAYER 2B (PrintEvent): Catches direct print & layout selection print/preview events.
+        /// </summary>
+        public static void HandlePrintEvent(
+            SAPbouiCOM.Application oApplication,
+            SAPbobsCOM.Company oCompany,
+            ref SAPbouiCOM.PrintEventInfo eventInfo,
+            out bool BubbleEvent,
+            bool requireEInvoice)
+        {
+            BubbleEvent = true;
+            if (!eventInfo.BeforeAction) return;
+
+            try
+            {
+                SAPbouiCOM.Form targetForm = ResolveInvoiceForm(oApplication, eventInfo.FormUID);
+                if (targetForm == null) return;
+
+                ValidateAndBlockPrintOnForm(oApplication, oCompany, targetForm, "PrintEvent", ref BubbleEvent, requireEInvoice);
+            }
+            catch (Exception ex)
+            {
+                LoggerHelper.LogError("InvoicePrintBlocker.HandlePrintEvent", ex);
+            }
+        }
+
+        /// <summary>
+        /// LAYER 2C (ReportDataEvent): Catches Crystal Report & PLD Preview/Print data load (including Select Layout & Preview).
+        /// </summary>
+        public static void HandleReportDataEvent(
+            SAPbouiCOM.Application oApplication,
+            SAPbobsCOM.Company oCompany,
+            ref SAPbouiCOM.ReportDataInfo eventInfo,
+            out bool BubbleEvent,
+            bool requireEInvoice)
+        {
+            BubbleEvent = true;
+            if (!eventInfo.BeforeAction) return;
+
+            try
+            {
+                SAPbouiCOM.Form targetForm = ResolveInvoiceForm(oApplication, eventInfo.FormUID);
+                if (targetForm == null) return;
+
+                ValidateAndBlockPrintOnForm(oApplication, oCompany, targetForm, "ReportDataEvent", ref BubbleEvent, requireEInvoice);
+            }
+            catch (Exception ex)
+            {
+                LoggerHelper.LogError("InvoicePrintBlocker.HandleReportDataEvent", ex);
+            }
+        }
+
+        private static SAPbouiCOM.Form ResolveInvoiceForm(SAPbouiCOM.Application oApplication, string formUid)
+        {
+            try
+            {
+                if (!string.IsNullOrEmpty(formUid))
+                {
+                    SAPbouiCOM.Form f = oApplication.Forms.Item(formUid);
+                    if (f != null && f.TypeEx == "133") return f;
+                }
+            }
+            catch { }
+
+            try
+            {
+                SAPbouiCOM.Form active = oApplication.Forms.ActiveForm;
+                if (active != null && active.TypeEx == "133") return active;
+            }
+            catch { }
+
+            return null;
+        }
+
+        private static void ValidateAndBlockPrintOnForm(
+            SAPbouiCOM.Application oApplication,
+            SAPbobsCOM.Company oCompany,
+            SAPbouiCOM.Form invForm,
+            string triggerSource,
+            ref bool BubbleEvent,
+            bool requireEInvoice)
+        {
+            string docEntry = "";
+            try
+            {
+                docEntry = invForm.DataSources.DBDataSources.Item("OINV").GetValue("DocEntry", 0).Trim();
+            }
+            catch { return; }
+
+            if (string.IsNullOrEmpty(docEntry) || !int.TryParse(docEntry, out int docEntryInt))
+            {
+                return; // Unsaved / Find mode
+            }
+
+            // Read live status from HANA OINV (avoids stale form cache immediately after generating EWB/IRN)
+            var dbHelper = new DatabaseHelper(oCompany);
+            string sql = $@"
+                SELECT TOP 1
+                    IFNULL(N.""SeriesName"", '') || '/' || CAST(T0.""DocNum"" AS VARCHAR(20)) AS ""InvNo"",
+                    IFNULL(T0.""DocType"", 'I') AS ""DocType"",
+                    IFNULL(T0.""CANCELED"", 'N') AS ""CANCELED"",
+                    CASE WHEN T0.""DocDate"" >= TO_DATE('{CUTOFF_DATE}', 'YYYY-MM-DD') THEN 'Y' ELSE 'N' END AS ""AfterCutoff"",
+                    IFNULL(TRIM(T0.""U_IRN""), '') AS ""U_IRN"",
+                    IFNULL(TRIM(T0.""U_ewayBNo""), '') AS ""U_ewayBNo"",
+                    IFNULL(TRIM(T12.""BpGSTN""), '') AS ""BpGSTN"",
+                    IFNULL(TRIM(T12.""CountryS""), 'IN') AS ""CountryS""
+                FROM ""OINV"" T0
+                LEFT JOIN ""NNM1"" N ON T0.""Series"" = N.""Series""
+                LEFT JOIN ""INV12"" T12 ON T0.""DocEntry"" = T12.""DocEntry""
+                WHERE T0.""DocEntry"" = {docEntryInt}";
+
+            System.Data.DataTable dt = dbHelper.ExecuteQuery(sql);
+            if (dt == null || dt.Rows.Count == 0)
+            {
+                return;
+            }
+
+            DataRow row = dt.Rows[0];
+            string invNo = row["InvNo"]?.ToString()?.Trim() ?? docEntry;
+            string docType = row["DocType"]?.ToString()?.Trim() ?? "I";
+            string canceled = row["CANCELED"]?.ToString()?.Trim() ?? "N";
+            string afterCutoff = row["AfterCutoff"]?.ToString()?.Trim() ?? "Y";
+            string irn = row["U_IRN"]?.ToString()?.Trim() ?? "";
+            string ewbNo = row["U_ewayBNo"]?.ToString()?.Trim() ?? "";
+            string bpGstin = row["BpGSTN"]?.ToString()?.Trim() ?? "";
+            string countryS = row["CountryS"]?.ToString()?.Trim() ?? "IN";
+
+            // Always allow printing cancelled docs or historical invoices before 2026-12-01
+            if (!string.Equals(canceled, "N", StringComparison.OrdinalIgnoreCase) ||
+                !string.Equals(afterCutoff, "Y", StringComparison.OrdinalIgnoreCase))
+            {
+                return;
+            }
+
+            bool isGoods = string.Equals(docType, "I", StringComparison.OrdinalIgnoreCase);
+            bool isB2BOrExport = !string.IsNullOrEmpty(bpGstin) || !string.Equals(countryS, "IN", StringComparison.OrdinalIgnoreCase);
+
+            bool missingEwb = isGoods && (string.IsNullOrEmpty(ewbNo) || ewbNo.IndexOf("CANCEL", StringComparison.OrdinalIgnoreCase) >= 0);
+            bool missingIrn = requireEInvoice && isB2BOrExport && (string.IsNullOrEmpty(irn) || irn.IndexOf("CANCEL", StringComparison.OrdinalIgnoreCase) >= 0);
+
+            if (missingIrn || missingEwb)
+            {
+                BubbleEvent = false;
+
+                string missingWhat = (missingIrn && missingEwb)
+                    ? "E-Invoice (U_IRN) and E-Way Bill (U_ewayBNo)"
+                    : (missingIrn ? "E-Invoice (U_IRN)" : "E-Way Bill (U_ewayBNo)");
+
+                string msg = $"Cannot print or preview A/R Invoice {invNo}: Missing active {missingWhat}. Please generate it first.";
+                LoggerHelper.Log($"[PrintBlocker] Blocked ({triggerSource}) on OINV DocEntry={docEntryInt} ({invNo}): {missingWhat}");
+
+                oApplication.StatusBar.SetText(msg, BoMessageTime.bmt_Long, BoStatusBarMessageType.smt_Error);
+                oApplication.MessageBox(msg, 1, "OK", "", "");
             }
         }
     }
