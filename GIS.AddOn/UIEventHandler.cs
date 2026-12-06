@@ -172,6 +172,15 @@ namespace GIS.AddOn
                         BpGstVerifyHandler.HandleVerifyClick(_connectionManager.SboApplication, _connectionManager.Company, oForm);
                         return;
                     }
+                    if (pVal.EventType == SAPbouiCOM.BoEventTypes.et_ITEM_PRESSED && pVal.ItemUID != "btnVerGst")
+                    {
+                        var oForm = _connectionManager.SboApplication.Forms.Item(FormUID);
+                        if (oForm.PaneLevel == 7)
+                        {
+                            UIHelper.RepositionBpGstVerifyButton(oForm);
+                        }
+                        return;
+                    }
                 }
 
                 // DRAW UI ON FORM LOAD FOR INVOICE (133), CREDIT MEMO (179), and INVENTORY TRANSFER (940)

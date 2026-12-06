@@ -15,6 +15,8 @@ namespace GIS.Framework
         public string LookupBaseUrl { get; set; }
         public string AuthUrl { get; set; }
         public string ExistingSapBpSummary { get; set; }
+        // Key = GSTCode with leading zeros trimmed (e.g. "1", "24", "29", "36") -> (SapStateCode, StateName)
+        public Dictionary<string, Tuple<string, string>> SapStatesByGstCode { get; set; }
     }
 
     public class GstinDetailsResult
@@ -38,6 +40,8 @@ namespace GIS.Framework
         public string Pincode { get; set; }
         public string TaxpayerType { get; set; }
         public string TaxpayerTypeDesc { get; set; }
+        public int SapGstTypeCode { get; set; }
+        public string SapGstTypeName { get; set; }
         public string Status { get; set; }
         public string StatusDesc { get; set; }
         public string BlockStatus { get; set; }
@@ -56,20 +60,21 @@ namespace GIS.Framework
 
         private const string DEFAULT_GSTIN_LOOKUP_URL = "https://einvapi.charteredinfo.com/eivital/dec/v1.04/Master/gstin/";
 
-        private static readonly Dictionary<string, Tuple<string, string>> IndiaStates = new Dictionary<string, Tuple<string, string>>
+        // Fallback static India State map (used only if OCST query returns no match)
+        private static readonly Dictionary<string, Tuple<string, string>> FallbackIndiaStates = new Dictionary<string, Tuple<string, string>>
         {
-            { "01", Tuple.Create("JK", "Jammu & Kashmir") },
-            { "02", Tuple.Create("HP", "Himachal Pradesh") },
-            { "03", Tuple.Create("PB", "Punjab") },
-            { "04", Tuple.Create("CH", "Chandigarh") },
-            { "05", Tuple.Create("UK", "Uttarakhand") },
-            { "06", Tuple.Create("HR", "Haryana") },
-            { "07", Tuple.Create("DL", "Delhi") },
-            { "08", Tuple.Create("RJ", "Rajasthan") },
-            { "09", Tuple.Create("UP", "Uttar Pradesh") },
-            { "10", Tuple.Create("BR", "Bihar") },
+            { "1", Tuple.Create("JK", "Jammu & Kashmir") },
+            { "2", Tuple.Create("HP", "Himachal Pradesh") },
+            { "3", Tuple.Create("PB", "Punjab") },
+            { "4", Tuple.Create("CH", "Chandigarh") },
+            { "5", Tuple.Create("UT", "Uttarakhand") },
+            { "6", Tuple.Create("HR", "Haryana") },
+            { "7", Tuple.Create("DL", "Delhi") },
+            { "8", Tuple.Create("RJ", "Rajasthan") },
+            { "9", Tuple.Create("UP", "Uttar Pradesh") },
+            { "10", Tuple.Create("BH", "Bihar") },
             { "11", Tuple.Create("SK", "Sikkim") },
-            { "12", Tuple.Create("AR", "Arunachal Pradesh") },
+            { "12", Tuple.Create("ARN", "Arunachal Pradesh") },
             { "13", Tuple.Create("NL", "Nagaland") },
             { "14", Tuple.Create("MN", "Manipur") },
             { "15", Tuple.Create("MZ", "Mizoram") },
@@ -79,7 +84,7 @@ namespace GIS.Framework
             { "19", Tuple.Create("WB", "West Bengal") },
             { "20", Tuple.Create("JH", "Jharkhand") },
             { "21", Tuple.Create("OR", "Odisha") },
-            { "22", Tuple.Create("CG", "Chhattisgarh") },
+            { "22", Tuple.Create("CT", "Chhattisgarh") },
             { "23", Tuple.Create("MP", "Madhya Pradesh") },
             { "24", Tuple.Create("GJ", "Gujarat") },
             { "25", Tuple.Create("DD", "Daman & Diu") },
@@ -87,19 +92,19 @@ namespace GIS.Framework
             { "27", Tuple.Create("MH", "Maharashtra") },
             { "28", Tuple.Create("AP", "Andhra Pradesh (Old)") },
             { "29", Tuple.Create("KA", "Karnataka") },
-            { "30", Tuple.Create("GA", "Goa") },
+            { "30", Tuple.Create("Goa", "Goa") },
             { "31", Tuple.Create("LD", "Lakshadweep") },
             { "32", Tuple.Create("KL", "Kerala") },
             { "33", Tuple.Create("TN", "Tamil Nadu") },
             { "34", Tuple.Create("PY", "Puducherry") },
             { "35", Tuple.Create("AN", "Andaman & Nicobar") },
             { "36", Tuple.Create("TS", "Telangana") },
-            { "37", Tuple.Create("AD", "Andhra Pradesh") },
+            { "37", Tuple.Create("AP", "Andhra Pradesh") },
             { "38", Tuple.Create("LA", "Ladakh") }
         };
 
         /// <summary>
-        /// Pre-loads credentials, URLs, and optional duplicate BP match on the SAP main COM thread
+        /// Pre-loads credentials, URLs, live OCST states, and duplicate BP match on the SAP main COM thread
         /// so the background UI/HTTP thread never touches SAPbobsCOM.Company (prevents COM deadlocks).
         /// </summary>
         public static GstinVerifyContext PrepareContextOnMainThread(IDatabaseHelper dbHelper, string initialGstin)
@@ -108,7 +113,8 @@ namespace GIS.Framework
             {
                 Credentials = CredentialManager.GetDefaultCredentials(dbHelper),
                 LookupBaseUrl = DEFAULT_GSTIN_LOOKUP_URL,
-                AuthUrl = "https://einvapi.charteredinfo.com/v1.03/dec/auth?action=ACCESSTOKEN"
+                AuthUrl = "https://einvapi.charteredinfo.com/v1.03/dec/auth?action=ACCESSTOKEN",
+                SapStatesByGstCode = new Dictionary<string, Tuple<string, string>>()
             };
 
             try
@@ -139,6 +145,29 @@ namespace GIS.Framework
                 }
             }
             catch { }
+
+            // Load live SAP OCST states for India so State mapping matches exact SAP State codes (e.g., KA, CT, BH, Goa, GJ, TS)
+            try
+            {
+                var dtStates = dbHelper.ExecuteQuery("SELECT \"Code\", \"Name\", \"GSTCode\" FROM \"OCST\" WHERE \"Country\" = 'IN' AND IFNULL(TRIM(\"GSTCode\"), '') <> ''");
+                if (dtStates != null)
+                {
+                    foreach (DataRow r in dtStates.Rows)
+                    {
+                        string code = r["Code"]?.ToString()?.Trim() ?? "";
+                        string name = r["Name"]?.ToString()?.Trim() ?? "";
+                        string gstCode = (r["GSTCode"]?.ToString()?.Trim() ?? "").TrimStart('0');
+                        if (!string.IsNullOrEmpty(gstCode) && !string.IsNullOrEmpty(code) && !ctx.SapStatesByGstCode.ContainsKey(gstCode))
+                        {
+                            ctx.SapStatesByGstCode[gstCode] = Tuple.Create(code, name);
+                        }
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                LoggerHelper.Log($"Warning loading OCST states: {ex.Message}");
+            }
 
             string clean = (initialGstin ?? "").Trim().ToUpperInvariant();
             if (!string.IsNullOrEmpty(clean))
@@ -195,7 +224,7 @@ namespace GIS.Framework
                 var parsed = ParseGstinResponse(gstin, apiResponse);
                 if (parsed.Success)
                 {
-                    ApplyStaticStateInfo(parsed);
+                    ApplyStateInfo(ctx, parsed);
                     parsed.ExistingSapBpSummary = ctx.ExistingSapBpSummary;
                 }
                 return parsed;
@@ -245,12 +274,20 @@ namespace GIS.Framework
             return "";
         }
 
-        private static void ApplyStaticStateInfo(GstinDetailsResult info)
+        private static void ApplyStateInfo(GstinVerifyContext ctx, GstinDetailsResult info)
         {
-            if (!string.IsNullOrEmpty(info.StateCode) && IndiaStates.TryGetValue(info.StateCode, out var st))
+            string normCode = (info.StateCode ?? "").Trim().TrimStart('0');
+            if (string.IsNullOrEmpty(normCode)) return;
+
+            if (ctx?.SapStatesByGstCode != null && ctx.SapStatesByGstCode.TryGetValue(normCode, out var dbSt))
             {
-                info.SapStateCode = st.Item1;
-                info.StateName = st.Item2;
+                info.SapStateCode = dbSt.Item1;
+                info.StateName = dbSt.Item2;
+            }
+            else if (FallbackIndiaStates.TryGetValue(normCode, out var fbSt))
+            {
+                info.SapStateCode = fbSt.Item1;
+                info.StateName = fbSt.Item2;
             }
         }
 
@@ -328,6 +365,9 @@ namespace GIS.Framework
                 result.Pincode = dataObj["AddrPncd"]?.ToString()?.Trim() ?? "";
                 result.TaxpayerType = dataObj["TxpType"]?.ToString()?.Trim() ?? "";
                 result.TaxpayerTypeDesc = MapTaxpayerType(result.TaxpayerType);
+                var sapGstType = MapSapGstType(result.TaxpayerType);
+                result.SapGstTypeCode = sapGstType.Item1;
+                result.SapGstTypeName = sapGstType.Item2;
                 result.Status = dataObj["Status"]?.ToString()?.Trim() ?? "";
                 result.StatusDesc = MapStatus(result.Status);
                 result.BlockStatus = dataObj["BlkStatus"]?.ToString()?.Trim() ?? "";
@@ -351,6 +391,41 @@ namespace GIS.Framework
                 result.Success = false;
                 result.ErrorMessage = "Failed to parse CharteredInfo response: " + ex.Message;
                 return result;
+            }
+        }
+
+        /// <summary>
+        /// Maps NIC TxpType to SAP B1 India BoGSTRegnTypeEnum values:
+        /// 1 = Regular/TDS/ISD, 2 = Casual Taxable Person, 3 = Composition Levy,
+        /// 4 = Government Department or PSU, 5 = Non Resident Taxable Person, 6 = UN Agency or Embassy
+        /// </summary>
+        private static Tuple<int, string> MapSapGstType(string txpType)
+        {
+            switch ((txpType ?? "").Trim().ToUpperInvariant())
+            {
+                case "CAS":
+                    return Tuple.Create(2, "Casual Taxable Person");
+                case "CMP":
+                    return Tuple.Create(3, "Composition Levy");
+                case "GOV":
+                case "PSU":
+                    return Tuple.Create(4, "Government Department or PSU");
+                case "NRTP":
+                case "NR":
+                    return Tuple.Create(5, "Non Resident Taxable Person");
+                case "UN":
+                case "EMB":
+                case "OIDAR":
+                    return Tuple.Create(6, "UN Agency or Embassy");
+                case "REG":
+                case "TDS":
+                case "TCS":
+                case "ISD":
+                case "SEZ":
+                case "SEZU":
+                case "SEZD":
+                default:
+                    return Tuple.Create(1, "Regular/TDS/ISD");
             }
         }
 

@@ -13,6 +13,7 @@ namespace GIS.AddOn
             if (connectionManager.Connect(args))
             {
                 // Instantiate the dedicated UI Event Handler class
+                MainThreadDispatcher.Initialize();
                 var uiEventHandler = new UIEventHandler(connectionManager);
 
                 // Start the standard Windows message loop which keeps the process alive

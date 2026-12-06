@@ -175,8 +175,7 @@ namespace GIS.AddOn.Helpers
 
         private static void PositionBpGstVerifyButton(Form oForm, Item oBtnItem)
         {
-            // Place cleanly BELOW Addresses Matrix "178" (right-aligned, on the same row as the ">>" button)
-            // so it never overlaps the Address fields when the window is maximized or resized.
+            // Always place cleanly BELOW Addresses Matrix "178" (no LinkTo="178" so SAP DPI/resize never drags it onto the Address grid).
             try
             {
                 Item mtxItem = oForm.Items.Item("178");
@@ -185,8 +184,21 @@ namespace GIS.AddOn.Helpers
                 oBtnItem.Width = 85;
                 oBtnItem.Height = 19;
                 oBtnItem.Left = mtxItem.Left + Math.Max(0, mtxItem.Width - 85);
-                oBtnItem.Top = mtxItem.Top + mtxItem.Height + 18;
-                oBtnItem.LinkTo = "178";
+
+                int targetTop = mtxItem.Top + mtxItem.Height + 22;
+                // Keep neatly above the bottom OK/Cancel button bar across all screen resolutions/DPIs
+                try
+                {
+                    Item cancelItem = oForm.Items.Item("2");
+                    int maxTop = cancelItem.Top - 26;
+                    if (targetTop > maxTop && maxTop > mtxItem.Top + mtxItem.Height + 4)
+                    {
+                        targetTop = maxTop;
+                    }
+                }
+                catch { }
+
+                oBtnItem.Top = targetTop;
                 return;
             }
             catch { }

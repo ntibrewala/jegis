@@ -1,5 +1,6 @@
 using System;
 using System.Drawing;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
@@ -21,7 +22,9 @@ namespace GIS.AddOn
         {
             try
             {
-                // 1. Read GSTIN and DB credentials/URLs on SAP main thread (fast, <20ms, zero cross-thread COM issues)
+                string formUid = oForm.UniqueID;
+
+                // 1. Read GSTIN and DB credentials/OCST states on SAP main thread (fast, <20ms, zero cross-thread COM issues)
                 string detectedGstin = ExtractGstinFromBpForm(oForm);
                 var dbHelper = new DatabaseHelper(oCompany);
                 GstinVerifyContext ctx = GstinVerifyEngine.PrepareContextOnMainThread(dbHelper, detectedGstin);
@@ -31,7 +34,7 @@ namespace GIS.AddOn
                 {
                     try
                     {
-                        ShowUnifiedVerifyDialog(ctx, detectedGstin);
+                        ShowUnifiedVerifyDialog(oApplication, oCompany, formUid, ctx, detectedGstin);
                     }
                     catch (Exception ex)
                     {
@@ -114,7 +117,7 @@ namespace GIS.AddOn
             }
             catch { }
 
-            // Method 3: CRD1 DBDataSource
+            // Method 2: CRD1 DBDataSource
             try
             {
                 DBDataSource crd1 = oForm.DataSources.DBDataSources.Item("CRD1");
@@ -138,13 +141,18 @@ namespace GIS.AddOn
             return "";
         }
 
-        private static void ShowUnifiedVerifyDialog(GstinVerifyContext ctx, string initialGstin)
+        private static void ShowUnifiedVerifyDialog(
+            SAPbouiCOM.Application oApplication,
+            SAPbobsCOM.Company oCompany,
+            string formUid,
+            GstinVerifyContext ctx,
+            string initialGstin)
         {
             using (System.Windows.Forms.Form dlg = new System.Windows.Forms.Form())
             {
                 dlg.Text = "Verify GST — CharteredInfo GST Portal";
-                dlg.Width = 640;
-                dlg.Height = 645;
+                dlg.Width = 650;
+                dlg.Height = 655;
                 dlg.FormBorderStyle = FormBorderStyle.FixedDialog;
                 dlg.StartPosition = FormStartPosition.CenterScreen;
                 dlg.ShowInTaskbar = true;
@@ -174,7 +182,7 @@ namespace GIS.AddOn
                 {
                     Left = 82,
                     Top = 13,
-                    Width = 270,
+                    Width = 275,
                     Height = 28,
                     MaxLength = 15,
                     CharacterCasing = CharacterCasing.Upper,
@@ -185,7 +193,7 @@ namespace GIS.AddOn
                 System.Windows.Forms.Button btnVerify = new System.Windows.Forms.Button
                 {
                     Text = "Verify GST",
-                    Left = 365,
+                    Left = 370,
                     Top = 12,
                     Width = 115,
                     Height = 30,
@@ -197,10 +205,10 @@ namespace GIS.AddOn
 
                 System.Windows.Forms.Button btnCopy = new System.Windows.Forms.Button
                 {
-                    Text = "Copy Details",
-                    Left = 490,
+                    Text = "Copy Text",
+                    Left = 495,
                     Top = 12,
-                    Width = 112,
+                    Width = 115,
                     Height = 30,
                     Enabled = false,
                     Font = new Font("Segoe UI", 9f)
@@ -211,7 +219,7 @@ namespace GIS.AddOn
                 {
                     Left = 18,
                     Top = 52,
-                    Width = 584,
+                    Width = 592,
                     Height = 40,
                     BackColor = Color.FromArgb(240, 244, 248)
                 };
@@ -219,7 +227,7 @@ namespace GIS.AddOn
                 {
                     Left = 12,
                     Top = 10,
-                    Width = 560,
+                    Width = 568,
                     Height = 22,
                     Text = "Click 'Verify GST' to fetch live details from CharteredInfo GST Portal.",
                     ForeColor = Color.FromArgb(55, 71, 79),
@@ -232,7 +240,7 @@ namespace GIS.AddOn
                 {
                     Left = 18,
                     Top = 98,
-                    Width = 584,
+                    Width = 592,
                     Height = 22,
                     Text = string.IsNullOrWhiteSpace(ctx.ExistingSapBpSummary)
                         ? ""
@@ -265,7 +273,7 @@ namespace GIS.AddOn
                     {
                         Left = 178,
                         Top = y,
-                        Width = 424,
+                        Width = 432,
                         Height = 22,
                         ReadOnly = true,
                         BackColor = Color.FromArgb(248, 249, 250),
@@ -308,7 +316,7 @@ namespace GIS.AddOn
                 {
                     Left = 178,
                     Top = y,
-                    Width = 424,
+                    Width = 432,
                     Height = 48,
                     Multiline = true,
                     ReadOnly = true,
@@ -319,18 +327,34 @@ namespace GIS.AddOn
                 };
                 dlg.Controls.Add(lblAddr);
                 dlg.Controls.Add(tbFullAddr);
-                y += 56;
+                y += 58;
+
+                System.Windows.Forms.Button btnCopyToSap = new System.Windows.Forms.Button
+                {
+                    Text = "Copy to SAP BP",
+                    Left = 360,
+                    Top = y,
+                    Width = 145,
+                    Height = 32,
+                    Enabled = false,
+                    BackColor = Color.FromArgb(46, 125, 50),
+                    ForeColor = Color.White,
+                    FlatStyle = FlatStyle.Flat,
+                    Font = new Font("Segoe UI", 9.5f, FontStyle.Bold)
+                };
 
                 System.Windows.Forms.Button btnClose = new System.Windows.Forms.Button
                 {
                     Text = "Close",
-                    Left = 507,
+                    Left = 515,
                     Top = y,
                     Width = 95,
-                    Height = 30,
+                    Height = 32,
                     DialogResult = DialogResult.Cancel,
                     Font = new Font("Segoe UI", 9f)
                 };
+
+                dlg.Controls.Add(btnCopyToSap);
                 dlg.Controls.Add(btnClose);
                 dlg.AcceptButton = btnVerify;
                 dlg.CancelButton = btnClose;
@@ -357,7 +381,8 @@ namespace GIS.AddOn
                     btnVerify.Enabled = false;
                     btnVerify.Text = "Verifying...";
                     btnCopy.Enabled = false;
-                    btnCopy.Text = "Copy Details";
+                    btnCopy.Text = "Copy Text";
+                    btnCopyToSap.Enabled = false;
                     banner.BackColor = Color.FromArgb(255, 248, 225);
                     lblBanner.ForeColor = Color.FromArgb(141, 110, 99);
                     lblBanner.Text = $"Contacting CharteredInfo GST Portal for {input}...";
@@ -393,7 +418,7 @@ namespace GIS.AddOn
                     tbLegal.Text = ValOrDash(res.LegalName);
                     tbTrade.Text = ValOrDash(res.TradeName);
                     tbStatus.Text = ValOrDash(res.StatusDesc);
-                    tbTxp.Text = ValOrDash(res.TaxpayerTypeDesc);
+                    tbTxp.Text = ValOrDash($"{res.TaxpayerTypeDesc}  ->  SAP: {res.SapGstTypeName}");
                     tbBlk.Text = ValOrDash(res.BlockStatusDesc);
                     tbReg.Text = ValOrDash(res.RegistrationDate);
                     tbDreg.Text = ValOrDash(res.DeregistrationDate);
@@ -404,10 +429,400 @@ namespace GIS.AddOn
                     tbPin.Text = ValOrDash(res.Pincode);
                     tbFullAddr.Text = ValOrDash(res.FullAddress);
                     btnCopy.Enabled = true;
+                    btnCopyToSap.Enabled = true;
+                };
+
+                btnCopyToSap.Click += async (s, e) =>
+                {
+                    if (lastResult == null || !lastResult.Success) return;
+
+                    btnCopyToSap.Enabled = false;
+                    btnCopyToSap.Text = "Saving...";
+                    banner.BackColor = Color.FromArgb(255, 248, 225);
+                    lblBanner.ForeColor = Color.FromArgb(141, 110, 99);
+                    lblBanner.Text = "Copying verified GST details into SAP Business Partner...";
+
+                    Tuple<bool, string> copyResult = await Task.Run(() =>
+                        MainThreadDispatcher.Invoke(() => CopyGstinDetailsToSapBp(oApplication, oCompany, formUid, lastResult)));
+
+                    btnCopyToSap.Enabled = true;
+                    btnCopyToSap.Text = "Copy to SAP BP";
+
+                    if (copyResult.Item1)
+                    {
+                        banner.BackColor = Color.FromArgb(232, 245, 233);
+                        lblBanner.ForeColor = Color.FromArgb(27, 94, 32);
+                        lblBanner.Text = copyResult.Item2;
+                        MessageBox.Show(copyResult.Item2, "Copied to SAP BP", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    }
+                    else
+                    {
+                        banner.BackColor = Color.FromArgb(255, 235, 238);
+                        lblBanner.ForeColor = Color.FromArgb(183, 28, 28);
+                        lblBanner.Text = "Copy Failed: " + copyResult.Item2;
+                        MessageBox.Show("Failed to copy details to SAP BP:\n\n" + copyResult.Item2, "Copy to SAP BP Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                    }
                 };
 
                 dlg.ShowDialog();
             }
+        }
+
+        /// <summary>
+        /// Copies all verified GSTIN details into the open SAP Business Partner via SAP DI API (runs on SAP main STA thread).
+        /// Supports both Existing BP (Update) and Brand-New BP (Add).
+        /// </summary>
+        private static Tuple<bool, string> CopyGstinDetailsToSapBp(
+            SAPbouiCOM.Application oApplication,
+            SAPbobsCOM.Company oCompany,
+            string formUid,
+            GstinDetailsResult info)
+        {
+            SAPbobsCOM.BusinessPartners oBP = null;
+            try
+            {
+                SAPbouiCOM.Form oForm = null;
+                try { oForm = oApplication.Forms.Item(formUid); }
+                catch
+                {
+                    return Tuple.Create(false, "The Business Partner Master Data window is no longer open.");
+                }
+
+                DBDataSource ocrd = oForm.DataSources.DBDataSources.Item("OCRD");
+                string cardCode = (ocrd.GetValue("CardCode", 0) ?? "").Trim();
+                string cardNameForm = (ocrd.GetValue("CardName", 0) ?? "").Trim();
+                string cardTypeStr = (ocrd.GetValue("CardType", 0) ?? "C").Trim();
+                string groupCodeStr = (ocrd.GetValue("GroupCode", 0) ?? "").Trim();
+                string seriesStr = (ocrd.GetValue("Series", 0) ?? "").Trim();
+                string currencyStr = (ocrd.GetValue("Currency", 0) ?? "").Trim();
+
+                // Prepare mapped fields exactly as requested
+                string tradeOrLegal = !string.IsNullOrWhiteSpace(info.TradeName) ? info.TradeName.Trim() : (info.LegalName ?? "").Trim();
+                string addressId = Truncate(tradeOrLegal, 50);
+                if (string.IsNullOrWhiteSpace(addressId)) addressId = "MAIN";
+
+                string doorBldgFloor = JoinNonEmpty(", ", info.AddrBno, info.AddrFlno, info.AddrBnm);
+                string addr1 = "";
+                string addr2 = "";
+                if (!string.IsNullOrEmpty(doorBldgFloor))
+                {
+                    if (doorBldgFloor.Length <= 12)
+                    {
+                        addr1 = doorBldgFloor;
+                        addr2 = "";
+                    }
+                    else
+                    {
+                        addr1 = Truncate(doorBldgFloor.Substring(0, 12).Trim(), 50);
+                        addr2 = Truncate(doorBldgFloor.Substring(12).Trim(), 50);
+                    }
+                }
+
+                string street = Truncate((info.AddrSt ?? "").Trim(), 100);
+                string city = Truncate((info.AddrLoc ?? "").Trim(), 100);
+                string zipCode = Truncate((info.Pincode ?? "").Trim(), 20);
+                string country = !string.IsNullOrWhiteSpace(info.Gstin) ? "IN" : "";
+                string sapState = (info.SapStateCode ?? "").Trim();
+                string gstin = (info.Gstin ?? "").Trim().ToUpperInvariant();
+                string pan = (info.Pan ?? "").Trim().ToUpperInvariant();
+                int gstTypeCode = info.SapGstTypeCode > 0 ? info.SapGstTypeCode : 1;
+
+                oBP = (SAPbobsCOM.BusinessPartners)oCompany.GetBusinessObject(SAPbobsCOM.BoObjectTypes.oBusinessPartners);
+
+                bool existsInSap = !string.IsNullOrEmpty(cardCode) && oBP.GetByKey(cardCode);
+
+                if (existsInSap)
+                {
+                    // --- EXISTING BP: Update via DI API ---
+                    string activeAddrName = "";
+                    try
+                    {
+                        DBDataSource crd1 = oForm.DataSources.DBDataSources.Item("CRD1");
+                        if (crd1 != null && crd1.Size > 0 && crd1.Offset >= 0 && crd1.Offset < crd1.Size)
+                            activeAddrName = (crd1.GetValue("Address", crd1.Offset) ?? "").Trim();
+                    }
+                    catch { }
+
+                    ApplyAddressesToBp(oBP, addressId, activeAddrName, addr1, addr2, street, city, zipCode, country, sapState, gstin, gstTypeCode, allowRenameAddressId: true);
+                    ApplyPanToBp(oBP, pan, addressId);
+
+                    int ret = oBP.Update();
+                    if (ret != 0)
+                    {
+                        // Retry without renaming AddressName in case SAP blocks renaming an Address ID already used in posted transactions
+                        string firstErr = oCompany.GetLastErrorDescription();
+                        Marshal.ReleaseComObject(oBP);
+                        oBP = (SAPbobsCOM.BusinessPartners)oCompany.GetBusinessObject(SAPbobsCOM.BoObjectTypes.oBusinessPartners);
+                        if (oBP.GetByKey(cardCode))
+                        {
+                            ApplyAddressesToBp(oBP, addressId, activeAddrName, addr1, addr2, street, city, zipCode, country, sapState, gstin, gstTypeCode, allowRenameAddressId: false);
+                            ApplyPanToBp(oBP, pan, activeAddrName);
+                            int ret2 = oBP.Update();
+                            if (ret2 != 0)
+                            {
+                                return Tuple.Create(false, $"SAP DI API Error: {firstErr}");
+                            }
+
+                            RefreshBpForm(oApplication, oForm);
+                            return Tuple.Create(true, $"Updated BP {cardCode} (GSTIN, PAN, State, GST Type & Address updated; kept existing Address ID '{activeAddrName}' because it is linked to transactions).");
+                        }
+                        return Tuple.Create(false, $"SAP DI API Error: {firstErr}");
+                    }
+
+                    RefreshBpForm(oApplication, oForm);
+                    return Tuple.Create(true, $"Successfully updated SAP Business Partner {cardCode} with GSTIN, PAN, Trade Name Address ID, GST Type, State & Address!");
+                }
+                else
+                {
+                    // --- BRAND-NEW BP (Add Mode): Create via DI API and load onto Form 134 ---
+                    if (int.TryParse(seriesStr, out int seriesInt) && seriesInt > 0)
+                    {
+                        oBP.Series = seriesInt;
+                    }
+                    if (!string.IsNullOrEmpty(cardCode))
+                    {
+                        oBP.CardCode = cardCode;
+                    }
+
+                    oBP.CardName = Truncate(!string.IsNullOrWhiteSpace(cardNameForm) ? cardNameForm : tradeOrLegal, 100);
+
+                    if (cardTypeStr == "S") oBP.CardType = SAPbobsCOM.BoCardTypes.cSupplier;
+                    else if (cardTypeStr == "L") oBP.CardType = SAPbobsCOM.BoCardTypes.cLid;
+                    else oBP.CardType = SAPbobsCOM.BoCardTypes.cCustomer;
+
+                    if (int.TryParse(groupCodeStr, out int grpInt) && grpInt > 0)
+                    {
+                        oBP.GroupCode = grpInt;
+                    }
+                    if (!string.IsNullOrEmpty(currencyStr))
+                    {
+                        oBP.Currency = currencyStr;
+                    }
+
+                    // Add both Bill-To / Pay-To and Ship-To / Ship-From addresses
+                    AddAddressLine(oBP, SAPbobsCOM.BoAddressType.bo_BillTo, addressId, addr1, addr2, street, city, zipCode, country, sapState, gstin, gstTypeCode, isFirstLine: true);
+                    AddAddressLine(oBP, SAPbobsCOM.BoAddressType.bo_ShipTo, addressId, addr1, addr2, street, city, zipCode, country, sapState, gstin, gstTypeCode, isFirstLine: false);
+                    oBP.BilltoDefault = addressId;
+                    oBP.ShipToDefault = addressId;
+
+                    ApplyPanToBp(oBP, pan, addressId);
+
+                    int addRet = oBP.Add();
+                    if (addRet != 0)
+                    {
+                        return Tuple.Create(false, $"Could not create new BP in SAP: {oCompany.GetLastErrorDescription()}");
+                    }
+
+                    string newCode = oCompany.GetNewObjectKey();
+                    try
+                    {
+                        oForm.Select();
+                        oApplication.ActivateMenuItem("1281"); // Find mode
+                        ((EditText)oForm.Items.Item("5").Specific).Value = newCode;
+                        oForm.Items.Item("1").Click(BoCellClickType.ct_Regular);
+                    }
+                    catch { }
+
+                    return Tuple.Create(true, $"Created new SAP Business Partner {newCode} with all verified GST details & PAN!");
+                }
+            }
+            catch (Exception ex)
+            {
+                LoggerHelper.LogError("BpGstVerifyHandler.CopyGstinDetailsToSapBp", ex);
+                return Tuple.Create(false, ex.Message);
+            }
+            finally
+            {
+                if (oBP != null)
+                {
+                    try { Marshal.ReleaseComObject(oBP); } catch { }
+                }
+            }
+        }
+
+        private static void ApplyAddressesToBp(
+            SAPbobsCOM.BusinessPartners oBP,
+            string targetAddressId,
+            string activeAddrName,
+            string addr1,
+            string addr2,
+            string street,
+            string city,
+            string zipCode,
+            string country,
+            string sapState,
+            string gstin,
+            int gstTypeCode,
+            bool allowRenameAddressId)
+        {
+            bool updatedBillTo = false;
+            bool updatedShipTo = false;
+
+            for (int i = 0; i < oBP.Addresses.Count; i++)
+            {
+                oBP.Addresses.SetCurrentLine(i);
+                string curName = (oBP.Addresses.AddressName ?? "").Trim();
+                string curGst = (oBP.Addresses.GSTIN ?? "").Trim();
+                if (string.IsNullOrEmpty(curName)) continue;
+
+                bool matches = (!string.IsNullOrEmpty(activeAddrName) && string.Equals(curName, activeAddrName, StringComparison.OrdinalIgnoreCase))
+                               || (!string.IsNullOrEmpty(curGst) && string.Equals(curGst, gstin, StringComparison.OrdinalIgnoreCase))
+                               || oBP.Addresses.Count <= 2;
+
+                if (!matches) continue;
+
+                if (oBP.Addresses.AddressType == SAPbobsCOM.BoAddressType.bo_BillTo && !updatedBillTo)
+                {
+                    SetAddressFields(oBP.Addresses, targetAddressId, addr1, addr2, street, city, zipCode, country, sapState, gstin, gstTypeCode, allowRenameAddressId);
+                    if (allowRenameAddressId && string.Equals(oBP.BilltoDefault ?? "", curName, StringComparison.OrdinalIgnoreCase))
+                        oBP.BilltoDefault = targetAddressId;
+                    updatedBillTo = true;
+                }
+                else if (oBP.Addresses.AddressType == SAPbobsCOM.BoAddressType.bo_ShipTo && !updatedShipTo)
+                {
+                    SetAddressFields(oBP.Addresses, targetAddressId, addr1, addr2, street, city, zipCode, country, sapState, gstin, gstTypeCode, allowRenameAddressId);
+                    if (allowRenameAddressId && string.Equals(oBP.ShipToDefault ?? "", curName, StringComparison.OrdinalIgnoreCase))
+                        oBP.ShipToDefault = targetAddressId;
+                    updatedShipTo = true;
+                }
+            }
+
+            bool hasAnyValidLine = false;
+            for (int i = 0; i < oBP.Addresses.Count; i++)
+            {
+                oBP.Addresses.SetCurrentLine(i);
+                if (!string.IsNullOrEmpty((oBP.Addresses.AddressName ?? "").Trim()))
+                {
+                    hasAnyValidLine = true;
+                    break;
+                }
+            }
+
+            if (!updatedBillTo)
+            {
+                AddAddressLine(oBP, SAPbobsCOM.BoAddressType.bo_BillTo, targetAddressId, addr1, addr2, street, city, zipCode, country, sapState, gstin, gstTypeCode, isFirstLine: !hasAnyValidLine);
+                hasAnyValidLine = true;
+                if (string.IsNullOrEmpty(oBP.BilltoDefault)) oBP.BilltoDefault = targetAddressId;
+            }
+            if (!updatedShipTo)
+            {
+                AddAddressLine(oBP, SAPbobsCOM.BoAddressType.bo_ShipTo, targetAddressId, addr1, addr2, street, city, zipCode, country, sapState, gstin, gstTypeCode, isFirstLine: !hasAnyValidLine);
+                if (string.IsNullOrEmpty(oBP.ShipToDefault)) oBP.ShipToDefault = targetAddressId;
+            }
+        }
+
+        private static void AddAddressLine(
+            SAPbobsCOM.BusinessPartners oBP,
+            SAPbobsCOM.BoAddressType addrType,
+            string addressId,
+            string addr1,
+            string addr2,
+            string street,
+            string city,
+            string zipCode,
+            string country,
+            string sapState,
+            string gstin,
+            int gstTypeCode,
+            bool isFirstLine)
+        {
+            if (!isFirstLine)
+            {
+                oBP.Addresses.Add();
+            }
+            oBP.Addresses.SetCurrentLine(oBP.Addresses.Count - 1);
+            oBP.Addresses.AddressType = addrType;
+            SetAddressFields(oBP.Addresses, addressId, addr1, addr2, street, city, zipCode, country, sapState, gstin, gstTypeCode, allowRenameAddressId: true);
+        }
+
+        private static void SetAddressFields(
+            SAPbobsCOM.BPAddresses oAddr,
+            string addressId,
+            string addr1,
+            string addr2,
+            string street,
+            string city,
+            string zipCode,
+            string country,
+            string sapState,
+            string gstin,
+            int gstTypeCode,
+            bool allowRenameAddressId)
+        {
+            if (allowRenameAddressId && !string.IsNullOrWhiteSpace(addressId))
+                oAddr.AddressName = addressId;
+
+            oAddr.AddressName2 = addr1;
+            oAddr.AddressName3 = addr2;
+            oAddr.Street = street;
+            oAddr.City = city;
+            oAddr.ZipCode = zipCode;
+
+            // Set Country BEFORE State so SAP validates the State against India ("IN")
+            if (!string.IsNullOrEmpty(country))
+                oAddr.Country = country;
+
+            if (!string.IsNullOrEmpty(sapState))
+                oAddr.State = sapState;
+
+            if (!string.IsNullOrEmpty(gstin))
+            {
+                oAddr.GSTIN = gstin;
+                oAddr.GstType = (SAPbobsCOM.BoGSTRegnTypeEnum)gstTypeCode;
+            }
+        }
+
+        private static void ApplyPanToBp(SAPbobsCOM.BusinessPartners oBP, string pan, string addressId)
+        {
+            if (string.IsNullOrWhiteSpace(pan)) return;
+
+            bool updatedHeader = false;
+            for (int i = 0; i < oBP.FiscalTaxID.Count; i++)
+            {
+                oBP.FiscalTaxID.SetCurrentLine(i);
+                string addr = (oBP.FiscalTaxID.Address ?? "").Trim();
+                if (string.IsNullOrEmpty(addr))
+                {
+                    oBP.FiscalTaxID.TaxId0 = pan;
+                    updatedHeader = true;
+                }
+                else if (!string.IsNullOrEmpty(addressId) && string.Equals(addr, addressId, StringComparison.OrdinalIgnoreCase))
+                {
+                    oBP.FiscalTaxID.TaxId0 = pan;
+                }
+            }
+
+            if (!updatedHeader)
+            {
+                if (oBP.FiscalTaxID.Count > 0)
+                {
+                    oBP.FiscalTaxID.SetCurrentLine(oBP.FiscalTaxID.Count - 1);
+                    if (!string.IsNullOrEmpty((oBP.FiscalTaxID.Address ?? "").Trim()) ||
+                        !string.IsNullOrEmpty((oBP.FiscalTaxID.TaxId0 ?? "").Trim()))
+                    {
+                        oBP.FiscalTaxID.Add();
+                    }
+                }
+                oBP.FiscalTaxID.SetCurrentLine(oBP.FiscalTaxID.Count - 1);
+                oBP.FiscalTaxID.Address = "";
+                oBP.FiscalTaxID.TaxId0 = pan;
+            }
+        }
+
+        private static void RefreshBpForm(SAPbouiCOM.Application oApplication, SAPbouiCOM.Form oForm)
+        {
+            try
+            {
+                oForm.Select();
+                oApplication.ActivateMenuItem("1304"); // Refresh Record
+            }
+            catch { }
+        }
+
+        private static string Truncate(string s, int maxLen)
+        {
+            if (string.IsNullOrEmpty(s)) return "";
+            return s.Length <= maxLen ? s : s.Substring(0, maxLen).Trim();
         }
 
         private static string ValOrDash(string s) => string.IsNullOrWhiteSpace(s) ? "-" : s;
@@ -434,7 +849,7 @@ namespace GIS.AddOn
             sb.AppendLine($"Status: {info.StatusDesc}");
             sb.AppendLine($"Legal Name: {info.LegalName}");
             sb.AppendLine($"Trade Name: {info.TradeName}");
-            sb.AppendLine($"Taxpayer Type: {info.TaxpayerTypeDesc}");
+            sb.AppendLine($"Taxpayer Type: {info.TaxpayerTypeDesc} (SAP: {info.SapGstTypeName})");
             sb.AppendLine($"E-Way Bill Status: {info.BlockStatusDesc}");
             sb.AppendLine($"Registration Date: {info.RegistrationDate}");
             if (!string.IsNullOrWhiteSpace(info.DeregistrationDate))
