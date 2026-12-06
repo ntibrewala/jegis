@@ -404,8 +404,10 @@ namespace GIS.Framework
             switch ((txpType ?? "").Trim().ToUpperInvariant())
             {
                 case "CAS":
+                case "CTP":
                     return Tuple.Create(2, "Casual Taxable Person");
                 case "CMP":
+                case "COMP":
                     return Tuple.Create(3, "Composition Levy");
                 case "GOV":
                 case "PSU":
@@ -447,12 +449,14 @@ namespace GIS.Framework
             switch ((code ?? "").ToUpperInvariant())
             {
                 case "REG": return "Regular (REG)";
-                case "CMP": return "Composition (CMP)";
+                case "CMP":
+                case "COMP": return "Composition (CMP)";
                 case "SEZ": return "SEZ Unit (SEZ)";
                 case "SEZU": return "SEZ Unit (SEZU)";
                 case "SEZD": return "SEZ Developer (SEZD)";
                 case "ISD": return "Input Service Distributor (ISD)";
-                case "CAS": return "Casual Taxable Person (CAS)";
+                case "CAS":
+                case "CTP": return "Casual Taxable Person (CAS)";
                 case "NRTP": return "Non-Resident Taxable Person (NRTP)";
                 case "TDS": return "Tax Deductor (TDS)";
                 case "TCS": return "Tax Collector (TCS)";

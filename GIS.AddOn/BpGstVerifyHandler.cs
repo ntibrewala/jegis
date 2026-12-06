@@ -411,7 +411,7 @@ namespace GIS.AddOn
 
                     lastStateDisplay = string.IsNullOrWhiteSpace(res.StateName)
                         ? res.StateCode
-                        : $"{res.StateCode} - {res.StateName} ({res.SapStateCode})";
+                        : res.StateName;
 
                     tbGstin.Text = ValOrDash(res.Gstin);
                     tbPan.Text = ValOrDash(res.Pan);
@@ -501,25 +501,48 @@ namespace GIS.AddOn
                 string addressId = Truncate(tradeOrLegal, 50);
                 if (string.IsNullOrWhiteSpace(addressId)) addressId = "MAIN";
 
+                string street = Truncate((info.AddrSt ?? "").Trim(), 100);
+                string city = Truncate((info.AddrLoc ?? "").Trim(), 100);
                 string doorBldgFloor = JoinNonEmpty(", ", info.AddrBno, info.AddrFlno, info.AddrBnm);
+
+                // Ensure NEITHER Address Name 2 (addr1) NOR Address Name 3 (addr2) is ever empty
                 string addr1 = "";
                 string addr2 = "";
-                if (!string.IsNullOrEmpty(doorBldgFloor))
+                string fallbackAddr = !string.IsNullOrWhiteSpace(street)
+                    ? street
+                    : (!string.IsNullOrWhiteSpace(city) ? city : addressId);
+
+                if (!string.IsNullOrWhiteSpace(doorBldgFloor))
                 {
-                    if (doorBldgFloor.Length <= 12)
-                    {
-                        addr1 = doorBldgFloor;
-                        addr2 = "";
-                    }
-                    else
+                    if (doorBldgFloor.Length > 12)
                     {
                         addr1 = Truncate(doorBldgFloor.Substring(0, 12).Trim(), 50);
                         addr2 = Truncate(doorBldgFloor.Substring(12).Trim(), 50);
                     }
+                    else
+                    {
+                        addr1 = Truncate(doorBldgFloor.Trim(), 50);
+                        addr2 = Truncate(fallbackAddr, 50);
+                    }
+                }
+                else
+                {
+                    string src = fallbackAddr;
+                    if (src.Length > 12)
+                    {
+                        addr1 = Truncate(src.Substring(0, 12).Trim(), 50);
+                        addr2 = Truncate(src.Substring(12).Trim(), 50);
+                    }
+                    else
+                    {
+                        addr1 = Truncate(src, 50);
+                        addr2 = Truncate(!string.IsNullOrWhiteSpace(city) ? city : src, 50);
+                    }
                 }
 
-                string street = Truncate((info.AddrSt ?? "").Trim(), 100);
-                string city = Truncate((info.AddrLoc ?? "").Trim(), 100);
+                if (string.IsNullOrWhiteSpace(addr1)) addr1 = Truncate(fallbackAddr, 50);
+                if (string.IsNullOrWhiteSpace(addr2) || addr2.Length < 3)
+                    addr2 = Truncate(!string.IsNullOrWhiteSpace(street) ? street : (!string.IsNullOrWhiteSpace(city) ? city : addr1), 50);
                 string zipCode = Truncate((info.Pincode ?? "").Trim(), 20);
                 string country = !string.IsNullOrWhiteSpace(info.Gstin) ? "IN" : "";
                 string sapState = (info.SapStateCode ?? "").Trim();
