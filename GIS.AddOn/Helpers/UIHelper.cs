@@ -189,8 +189,8 @@ namespace GIS.AddOn.Helpers
                 // Keep neatly above the bottom OK/Cancel button bar across all screen resolutions/DPIs
                 try
                 {
-                    Item cancelItem = oForm.Items.Item("2");
-                    int maxTop = cancelItem.Top - 26;
+                    Item bottomCancelItem = oForm.Items.Item("2");
+                    int maxTop = bottomCancelItem.Top - 26;
                     if (targetTop > maxTop && maxTop > mtxItem.Top + mtxItem.Height + 4)
                     {
                         targetTop = maxTop;
